@@ -126,6 +126,7 @@ async function migrate() {
     ALTER TABLE tasks ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
     ALTER TABLE tasks ADD COLUMN IF NOT EXISTS hold_until DATE;
     ALTER TABLE tasks ADD COLUMN IF NOT EXISTS hold_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN IF NOT EXISTS make_fresh BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS plan_runs (
       id SERIAL PRIMARY KEY,
       at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -255,7 +256,7 @@ function rowTask(r) {
     completedAt: r.completed_at, operator: r.operator, matDate: r.mat_date, matArr: r.mat_arr,
     unit: r.unit || '', contents: r.contents || null, parentId: r.parent_id, lotHistory: r.lot_history, createdAt: r.created_at,
     urgent: !!r.urgent, urgentAt: r.urgent_at, shipMethod: r.ship_method || '',
-    deliveryStatus: r.delivery_status || '', deliveryAt: r.delivery_at || null, deliveredBy: r.delivered_by || '', deliveryIssue: r.delivery_issue || '', tripId: r.trip_id || null, tripDriver: r.trip_driver || '', createdBy: r.created_by || '', fromStock: !!r.from_stock, useStock: !!r.use_stock, locked: !!r.locked, startedAt: r.started_at || null, holdUntil: r.hold_until || null, holdReason: r.hold_reason || '',
+    deliveryStatus: r.delivery_status || '', deliveryAt: r.delivery_at || null, deliveredBy: r.delivered_by || '', deliveryIssue: r.delivery_issue || '', tripId: r.trip_id || null, tripDriver: r.trip_driver || '', createdBy: r.created_by || '', fromStock: !!r.from_stock, useStock: !!r.use_stock, makeFresh: !!r.make_fresh, locked: !!r.locked, startedAt: r.started_at || null, holdUntil: r.hold_until || null, holdReason: r.hold_reason || '',
   };
 }
 async function getConfig(client) {
@@ -408,6 +409,8 @@ app.get('/api/state', wrap(async (req, res) => {
     now: taipeiParts(),
     plan, aps,
     lineInbox: (await pool.query(`SELECT id, text, sent_at FROM line_msgs WHERE status='new' ORDER BY sent_at DESC, id DESC LIMIT 50`)).rows.map((r) => ({ id: r.id, text: r.text, at: r.sent_at })),
+    // 每張完成單已經轉進庫存的「多做」數量（完成時填的＋事後補登的），生產紀錄顯示用
+    extras: (await pool.query(`SELECT task_id, unit, SUM(qty)::int AS n FROM stock_moves WHERE kind='make' AND task_id IS NOT NULL AND note NOT LIKE '訂單轉庫存%' AND created_at > now() - interval '70 days' GROUP BY task_id, unit`)).rows.map((r) => [r.task_id, r.n, r.unit]),
     runs: (await pool.query(`SELECT id, at, reason, summary FROM plan_runs ORDER BY id DESC LIMIT 30`)).rows.map((r) => ({ id: r.id, at: r.at, reason: r.reason, diff: r.summary.diff, late: r.summary.late, overload: r.summary.overload, undo: !!r.summary.undo })),
   });
 }));
@@ -767,7 +770,7 @@ async function readOrderBody(b) {
   if (!isDate(shipDate)) throw new UserError('請選擇出貨日');
   const { rows } = await pool.query('SELECT * FROM products WHERE id = $1', [productId]);
   if (!rows[0]) throw new UserError('找不到這個品項');
-  return { customer, product: rows[0], qty, shipDate, note, unit, shipMethod, useStock: b.useStock === true, createdBy: str(b.createdBy, 20) };
+  return { customer, product: rows[0], qty, shipDate, note, unit, shipMethod, useStock: b.useStock === true, makeFresh: b.makeFresh === true && b.useStock !== true, createdBy: str(b.createdBy, 20) };
 }
 
 async function rememberPurchase(customer, productId) {
@@ -798,13 +801,14 @@ async function createOrders(b) {
   const orders = [];
   for (let i = 0; i < items.length; i++) {
     try {
-      orders.push(await readOrderBody({ customer: b.customer, shipDate: b.shipDate, note: b.note, shipMethod: b.shipMethod, createdBy: b.createdBy, ...items[i], useStock: items[i].useStock === true }));
+      orders.push(await readOrderBody({ customer: b.customer, shipDate: b.shipDate, note: b.note, shipMethod: b.shipMethod, createdBy: b.createdBy, ...items[i], useStock: items[i].useStock === true, makeFresh: items[i].makeFresh === true }));
     } catch (e) {
       if (e instanceof UserError) throw new UserError('第 ' + (i + 1) + ' 行：' + e.message);
       throw e;
     }
   }
   const client = await pool.connect();
+  let auto = [];
   try {
     await client.query('BEGIN');
     const { rows: m } = await client.query(`SELECT COALESCE(MAX(sort_order),0) AS mx FROM tasks WHERE status='open'`);
@@ -813,14 +817,15 @@ async function createOrders(b) {
     for (const o of orders) {
       order += 10;
       const { rows: ins } = await client.query(
-        `INSERT INTO tasks (customer, product_id, product_name, cat, variety, qty, ordered_qty, ship_date, note, unit, sort_order, urgent, urgent_at, ship_method, use_stock, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,CASE WHEN $11 THEN now() END,$12,$13,$14) RETURNING id`,
-        [o.customer, o.product.id, o.product.name, o.product.cat, o.product.variety, o.qty, o.shipDate, o.note, o.unit, order, urgent, o.shipMethod, o.useStock, o.createdBy]);
+        `INSERT INTO tasks (customer, product_id, product_name, cat, variety, qty, ordered_qty, ship_date, note, unit, sort_order, urgent, urgent_at, ship_method, use_stock, created_by, make_fresh)
+         VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,CASE WHEN $11 THEN now() END,$12,$13,$14,$15) RETURNING id`,
+        [o.customer, o.product.id, o.product.name, o.product.cat, o.product.variety, o.qty, o.shipDate, o.note, o.unit, order, urgent, o.shipMethod, o.useStock, o.createdBy, o.makeFresh]);
       o.id = ins[0].id;
     }
     for (const o of orders.filter((x) => x.useStock)) {
       if (await stockFree(client, o.product.id, o.unit) < 0) throw new UserError(o.product.name + ' 的庫存不夠（扣掉其他訂單已預留的）');
     }
+    auto = await autoFromStock(client, orders.map((o) => o.product.id));
     await bump(client);
     await client.query('COMMIT');
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
@@ -828,7 +833,7 @@ async function createOrders(b) {
   if (orders[0].shipMethod === '公司配送') await saveAddress(orders[0].customer, b.address);
   await autoPlan();
   geoKick();
-  return { created: orders.length, ids: orders.map((o) => o.id) };
+  return { created: orders.length, ids: orders.map((o) => o.id), auto };
 }
 app.post('/api/tasks/batch', wrap(async (req, res) => {
   res.json(await createOrders(req.body || {}));
@@ -838,15 +843,16 @@ app.put('/api/tasks/:id', wrap(async (req, res) => {
   const o = await readOrderBody(req.body || {});
   if (o.useStock && await stockFree(pool, o.product.id, o.unit, +req.params.id) < o.qty) throw new UserError('庫存不夠（扣掉其他訂單已預留的），這張單請改成現做');
   const { rowCount } = await pool.query(
-    `UPDATE tasks SET customer=$1, product_id=$2, product_name=$3, cat=$4, variety=$5, qty=$6, ordered_qty=$6, ship_date=$7, note=$8, unit=$10, ship_method=$11, use_stock=$12
+    `UPDATE tasks SET customer=$1, product_id=$2, product_name=$3, cat=$4, variety=$5, qty=$6, ordered_qty=$6, ship_date=$7, note=$8, unit=$10, ship_method=$11, use_stock=$12, make_fresh=$13
      WHERE id=$9 AND status='open'`,
-    [o.customer, o.product.id, o.product.name, o.product.cat, o.product.variety, o.qty, o.shipDate, o.note, req.params.id, o.unit, o.shipMethod, o.useStock]
+    [o.customer, o.product.id, o.product.name, o.product.cat, o.product.variety, o.qty, o.shipDate, o.note, req.params.id, o.unit, o.shipMethod, o.useStock, o.makeFresh]
   );
   if (!rowCount) throw new UserError('這筆訂單已完成或已取消，無法修改');
   if (o.shipMethod === '公司配送') await saveAddress(o.customer, (req.body || {}).address);
+  const auto = await runAutoStock([o.product.id]);
   await bump();
   await autoPlan();
-  res.json({ ok: true });
+  res.json({ ok: true, auto });
 }));
 
 app.post('/api/tasks/:id/urgent', wrap(async (req, res) => {
@@ -949,7 +955,83 @@ async function stockIn(client, t, lot, extra, operator, expiry, pack, note) {
     `INSERT INTO stock_moves (product_id, product_name, unit, lot, expiry, qty, kind, task_id, customer, operator, note)
      VALUES ($1,$2,$3,$4,$5,$6,'make',$7,$8,$9,$10)`,
     [t.product_id, t.product_name, L.unit, lot, expiry || '', L.qty, t.id, t.customer, operator, note || '多做轉庫存']);
+  const a = await autoFromStock(client, [t.product_id]);
+  if (a.length) client.autoStock = { at: Date.now(), list: ((client.autoStock && Date.now() - client.autoStock.at < 30000) ? client.autoStock.list : []).concat(a) };
 }
+// 這次交易裡因為入庫而自動出貨的訂單（給畫面顯示），讀完就清掉
+function takeAuto(client) {
+  const a = client.autoStock;
+  delete client.autoStock;
+  return a && Date.now() - a.at < 30000 ? a.list : [];
+}
+/* 有庫存就直接庫存出貨：庫存夠整筆的訂單自動完成（先到期的批號先出），不用再到看板按「用庫存出貨」。
+   不動的單：已開工、鎖定、暫緩、下單時指定「現做」、兩週後才出貨（避免遠期訂單先把庫存吃掉）。
+   在呼叫端的交易裡執行，回傳自動出貨的明細。 */
+const AUTO_OP = '庫存自動出貨';
+async function autoFromStock(client, pids) {
+  const cfg = await getConfig(client);
+  if (cfg.autoStock === false) return [];
+  const lim = new Date(taipeiDate(new Date()) + 'T00:00:00Z');
+  lim.setUTCDate(lim.getUTCDate() + 14);
+  const limISO = lim.toISOString().slice(0, 10);
+  const out = [];
+  for (const pid of [...new Set(pids.map(Number).filter(Boolean))].sort((a, b) => a - b)) {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['stock' + pid]);
+    const { rows: bal } = await client.query(
+      `SELECT unit, lot, expiry, SUM(qty)::int AS n FROM stock_moves WHERE product_id=$1 GROUP BY unit, lot, expiry HAVING SUM(qty) > 0 ORDER BY (expiry = ''), expiry, MIN(created_at)`, [pid]);
+    if (!bal.length) continue;
+    const { rows: ts } = await client.query(
+      `SELECT * FROM tasks WHERE status='open' AND product_id=$1 AND NOT make_fresh AND started_at IS NULL AND NOT locked
+         AND (hold_until IS NULL OR hold_until <= (now() AT TIME ZONE 'Asia/Taipei')::date) AND ship_date <= $2
+       ORDER BY use_stock DESC, ship_date, urgent DESC, sort_order, id FOR UPDATE`, [pid, limISO]);
+    if (!ts.length) continue;
+    const { rows: pr } = await client.query('SELECT pack_size, base_unit FROM products WHERE id=$1', [pid]);
+    const p = pr[0] || {};
+    for (const t of ts) {
+      let ku = t.unit || '', f = 1;
+      if (ku === '箱') { if (!p.pack_size || !p.base_unit) continue; ku = p.base_unit; f = p.pack_size; }
+      let left = t.qty; const take = [];
+      for (const l of bal) {
+        if (left <= 0) break;
+        if (l.unit !== ku) continue;
+        const q = Math.min(Math.floor(l.n / f), left);
+        if (q > 0) { take.push([l, q]); left -= q; }
+      }
+      if (left > 0) continue; // 庫存不夠整筆：照常排生產
+      const ship = take.map(([l, q]) => { l.n -= q * f; return { lot: l.lot, expiry: l.expiry || '', qty: q }; });
+      await client.query(
+        `UPDATE tasks SET status='done', lot=$1, completed_at=now(), operator=$2, ordered_qty=COALESCE(ordered_qty, qty), from_stock=TRUE, use_stock=FALSE, ship_lots=$3 WHERE id=$4`,
+        [[...new Set(ship.map((x) => x.lot))].join('、'), AUTO_OP, JSON.stringify(ship), t.id]);
+      for (const x of ship) {
+        await client.query(
+          `INSERT INTO stock_moves (product_id, product_name, unit, lot, expiry, qty, kind, task_id, customer, operator, note)
+           VALUES ($1,$2,$3,$4,$5,$6,'use',$7,$8,$9,'有庫存，自動出貨')`,
+          [t.product_id, t.product_name, ku, x.lot, x.expiry, -x.qty * f, t.id, t.customer, AUTO_OP]);
+      }
+      out.push({ id: t.id, customer: t.customer, product: t.product_name, qty: t.qty, unit: t.unit || '', lot: [...new Set(ship.map((x) => x.lot))].join('、') });
+    }
+  }
+  return out;
+}
+// 交易外呼叫用（改單、定時巡檢）
+async function runAutoStock(pids) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await autoFromStock(client, pids);
+    if (out.length) await bump(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (e) { await client.query('ROLLBACK'); console.error('auto stock:', e.message); return []; } finally { client.release(); }
+}
+// 每 10 分鐘巡一次：出貨日進入兩週內、或暫緩到期的單，有庫存就自動出貨
+setInterval(async () => {
+  try {
+    const { rows } = await pool.query(`SELECT DISTINCT t.product_id FROM tasks t WHERE t.status='open' AND NOT t.make_fresh
+      AND EXISTS (SELECT 1 FROM stock_moves m WHERE m.product_id=t.product_id GROUP BY m.unit HAVING SUM(m.qty) > 0)`);
+    if (rows.length) await runAutoStock(rows.map((r) => r.product_id));
+  } catch (e) { console.error('auto stock sweep:', e.message); }
+}, 10 * 60 * 1000).unref();
 const LOT_FMT = '批號格式不對（英文與數字，例如 HP101-A 或 HS0913B-F）';
 function isAuto(cfg, cat) { return !!(cfg.cats[cat] && cfg.cats[cat].auto); }
 // manual lot: pull material date / arrival letter out of it when it follows the syrup pattern
@@ -1167,7 +1249,7 @@ app.post('/api/tasks/:id/finish', wrap(async (req, res) => {
       await stockIn(client, t, lotText, parseExtra(b.extra), operator, await extraExpiry(b, client), parsePack(b));
       await bump(client);
       await client.query('COMMIT');
-      return res.json({ lot: lotText, lots: contents.map((c) => c.name + ' ' + c.lot), rest, box: true, extra: parseExtra(b.extra) });
+      return res.json({ lot: lotText, lots: contents.map((c) => c.name + ' ' + c.lot), rest, box: true, extra: parseExtra(b.extra), auto: takeAuto(client) });
     }
     if (b.noLot === true) {
       // packaging and other items that carry no lot number: finish without one
@@ -1187,7 +1269,7 @@ app.post('/api/tasks/:id/finish', wrap(async (req, res) => {
       await stockIn(client, t, NO_LOT, parseExtra(b.extra), operator, await extraExpiry(b, client), parsePack(b));
       await bump(client);
       await client.query('COMMIT');
-      return res.json({ lot: NO_LOT, lots: [NO_LOT + ' ×' + qty], rest, noLot: true, extra: parseExtra(b.extra) });
+      return res.json({ lot: NO_LOT, lots: [NO_LOT + ' ×' + qty], rest, noLot: true, extra: parseExtra(b.extra), auto: takeAuto(client) });
     }
     const total = parts.reduce((a, p) => a + (p.qty || 0), 0);
     if (parts.some((p) => !p.qty || p.qty < 1)) throw new UserError('每個批號的數量都要大於 0');
@@ -1254,7 +1336,7 @@ app.post('/api/tasks/:id/finish', wrap(async (req, res) => {
     await stockIn(client, t, done.length ? done[done.length - 1].split(' ×')[0] : '', parseExtra(b.extra), operator, await extraExpiry(b, client), parsePack(b));
     await bump(client);
     await client.query('COMMIT');
-    res.json({ lot: done.map((d) => d.split(' ×')[0]).join('、'), lots: done, rest, extra: parseExtra(b.extra) });
+    res.json({ lot: done.map((d) => d.split(' ×')[0]).join('、'), lots: done, rest, extra: parseExtra(b.extra), auto: takeAuto(client) });
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
 }));
 
@@ -1340,9 +1422,10 @@ app.post('/api/stock/in', wrap(async (req, res) => {
     await client.query(
       `INSERT INTO stock_moves (product_id, product_name, unit, lot, expiry, qty, kind, operator, note) VALUES ($1,$2,$3,$4,$5,$6,'make',$7,$8)`,
       [pid, pr.rows[0].name, L.unit, lot, expiry || await defaultExpiry(client), L.qty, operator, str(b.note, 100) || '直接入庫']);
+    const auto = await autoFromStock(client, [pid]);
     await bump(client);
     await client.query('COMMIT');
-    res.json({ ok: true });
+    res.json({ ok: true, auto });
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
 }));
 
@@ -1380,7 +1463,35 @@ app.post('/api/tasks/:id/to-stock', wrap(async (req, res) => {
     await client.query(`UPDATE tasks SET delivery_status='legacy', note=TRIM(COALESCE(note,'') || ' 【已轉庫存】') WHERE id=$1`, [t.id]);
     await bump(client);
     await client.query('COMMIT');
-    res.json({ ok: true, qty: t.qty, unit: t.unit || '' });
+    res.json({ ok: true, qty: t.qty, unit: t.unit || '', auto: takeAuto(client) });
+  } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+}));
+
+// 補登多做的數量：完成時忘了填「多做的」，事後從生產紀錄補進成品庫存（用這張單的批號）
+app.post('/api/tasks/:id/extra', wrap(async (req, res) => {
+  const b = req.body || {};
+  const operator = str(b.operator, 50), qty = parseExtra(b.qty);
+  if (!operator) throw new UserError('請先點選操作人');
+  if (!qty) throw new UserError('請填多做的數量');
+  const expiryIn = str(b.expiry, 10);
+  if (expiryIn && !isDate(expiryIn)) throw new UserError('有效日期格式不對');
+  const pack = parsePack(b);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE', [req.params.id]);
+    const t = rows[0];
+    if (!t || t.status !== 'done') throw new UserError('只有已完成的生產可以補登');
+    if (t.from_stock) throw new UserError('這張單是用庫存出貨的，沒有生產可以補登');
+    if (t.completed_at && Date.now() - new Date(t.completed_at).getTime() > 60 * 86400000) throw new UserError('超過 60 天的生產不能補登，請用「＋ 新增入庫」');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['stock' + t.product_id]);
+    const lots = String(t.lot || '').split('、').map((x) => x.trim()).filter(Boolean);
+    const lot = lots.length ? lots[lots.length - 1] : NO_LOT;
+    const expiry = expiryIn || await defaultExpiry(client, t.completed_at ? taipeiDate(new Date(t.completed_at)) : null);
+    await stockIn(client, t, lot, qty, operator, expiry, pack, '補登多做（' + t.customer + '）');
+    await bump(client);
+    await client.query('COMMIT');
+    res.json({ ok: true, lot, qty, unit: t.unit || '', auto: takeAuto(client) });
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
 }));
 
@@ -1963,7 +2074,7 @@ app.post('/api/deliveries/reopen', wrap(async (req, res) => {
 
 // 第二代：一個角色一個畫面（/v2），與舊看板共用同一個資料庫
 require('./v2')(app, { pool, wrap, UserError, str, isDate, bump, getConfig, taipeiDate, lotPrefix, isAuto, LOT_RE, NO_LOT, UNITS,
-  toLedger, defaultExpiry, dRoute, driversOf, rowTask, nextSeq, createOrders });
+  toLedger, defaultExpiry, dRoute, driversOf, rowTask, nextSeq, createOrders, autoFromStock });
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 app.get('/app.js', (req, res) => res.sendFile(path.join(__dirname, 'app.js')));
