@@ -595,7 +595,7 @@ function celebrate(title,sub,lots){
 function notifyBanner(lines,speech,snd){
   let wrap=$('#notes');if(!wrap){wrap=document.createElement('div');wrap.id='notes';document.body.appendChild(wrap)}
   lines.forEach(l=>{const n=document.createElement('div');n.className='note';n.setAttribute('role','status');
-    n.innerHTML='<span class="note-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg></span><div style="min-width:0"><b>'+(/^🚚/.test(l)?'配送完成':/^⚠/.test(l)?'配送異常':'已完成生產')+'</b><div class="note-t">'+esc(l.replace(/^(🚚 配送完成|⚠ 配送異常)｜/,''))+'</div></div><button type="button" aria-label="關閉通知">×</button>';
+    n.innerHTML='<span class="note-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg></span><div style="min-width:0"><b>'+(/^🚚/.test(l)?'配送完成':/^⚠/.test(l)?'配送異常':/^📦/.test(l)?'已庫存出貨':'已完成生產')+'</b><div class="note-t">'+esc(l.replace(/^(🚚 配送完成|⚠ 配送異常|📦 庫存出貨)｜/,''))+'</div></div><button type="button" aria-label="關閉通知">×</button>';
     n.querySelector('button').onclick=()=>n.remove();wrap.prepend(n);setTimeout(()=>{n.classList.add('out');setTimeout(()=>n.remove(),400)},10000)});
   Snd.play(snd||'notify');
   if(speech&&speech.length)setTimeout(()=>speech.forEach(t=>Voice.say(t)),650);
@@ -609,10 +609,11 @@ function detectRemoteDone(done){
   const gs=Object.values(groups);
   // several items of the same customer → one sentence per customer
   const byCust={};gs.forEach(g=>{const t=g[0],q=g.reduce((s,x)=>s+x.qty,0);(byCust[t.customer]=byCust[t.customer]||[]).push(shortName(t.productName)+' '+q+(t.unit||''))});
-  const speech=Object.keys(byCust).slice(0,4).map(c=>spokenName(c)+'，已完成生產');
+  const stk=new Set(gs.filter(g=>g.every(x=>x.fromStock)).map(g=>g[0].customer));
+  const speech=Object.keys(byCust).slice(0,4).map(c=>spokenName(c)+(stk.has(c)?'，已用庫存出貨':'，已完成生產'));
   if(S.tv){tvFlood(gs.slice(0,4).map(g=>{const t=g[0],q=g.reduce((s,x)=>s+x.qty,0);return {customer:t.customer,product:shortName(t.productName)+'　'+num(q)+(t.unit?' '+t.unit:''),lot:g.map(x=>x.lot).join('、')}}));return}
   notifyBanner(gs.slice(0,4).map(g=>{const t=g[0],q=g.reduce((s,x)=>s+x.qty,0);
-    return t.customer+'｜'+t.productName+' ×'+num(q)+(t.unit?' '+t.unit:'')+'｜'+g.map(x=>x.lot).join('、')}),speech);
+    return (g.every(x=>x.fromStock)?'📦 庫存出貨｜':'')+t.customer+'｜'+t.productName+' ×'+num(q)+(t.unit?' '+t.unit:'')+'｜'+g.map(x=>x.lot).join('、')}),speech);
 }
 
 /* delivery finished / failed → show on the production board too */
@@ -646,7 +647,7 @@ async function refresh(force){
     if(!force){const {rev}=await api('GET','/api/rev');if(rev===S.rev)return}
     const s=await api('GET','/api/state');
     detectRemoteDone(s.done);detectDelivery(s.done);detectOrders(s.open,s.done);
-    S.rev=s.rev;S.open=s.open;setTimeout(()=>{checkUrgent();checkInbox();checkDelivery()},0);S.done=s.done;S.products=s.products;S.recentLots=s.recentLots||{};S.customers=s.customers||[];S.history=s.history||[];S.stock=s.stock||[];S.stockLog=s.stockLog||[];S.lineInbox=s.lineInbox||[];setTimeout(lineBadge,0);S.cfg=s.config;S.plan=s.plan||null;S.aps=s.aps||null;S.runs=s.runs||[];if(S.planOpen)renderPlan();
+    S.rev=s.rev;S.open=s.open;setTimeout(()=>{checkUrgent();checkInbox();checkDelivery()},0);S.done=s.done;S.products=s.products;S.recentLots=s.recentLots||{};S.customers=s.customers||[];S.history=s.history||[];S.stock=s.stock||[];S.stockLog=s.stockLog||[];S.lineInbox=s.lineInbox||[];S.extras={};(s.extras||[]).forEach(([id,n,u])=>{(S.extras[id]=S.extras[id]||[]).push([n,u])});setTimeout(lineBadge,0);S.cfg=s.config;S.plan=s.plan||null;S.aps=s.aps||null;S.runs=s.runs||[];if(S.planOpen)renderPlan();
     setStatus('已連線，資料每 3 秒自動同步');
     if(!F)render();
   }catch(e){if(e.message!=='需要密碼')setStatus('連線中斷，正在重新連線…')}
@@ -836,8 +837,8 @@ function packInline(pid,st){
   st.pk=st.pk||{size:'',base:guessBase(pid)};
   return '<div class="sec pk-sec"><div class="lbl">這個品項一箱有幾桶／瓶？（只問這一次，之後系統會記住）</div><div class="row" style="flex-wrap:nowrap;align-items:center"><span class="hint">一箱＝</span><input class="mono" id="pk-size" type="number" inputmode="numeric" min="2" value="'+esc(st.pk.size)+'" style="width:90px;font-size:22px"><span class="chips">'+['桶','瓶'].map(u=>'<button type="button" class="chip" data-pkb="'+u+'" aria-pressed="'+(st.pk.base===u)+'">'+u+'</button>').join('')+'</span></div></div>'}
 function packBody(pid,st,need){if(!need||packOf(pid))return {};const k=st&&st.pk;if(!k||!(parseInt(k.size,10)>=2))return null;return {pack:{size:parseInt(k.size,10),base:k.base}}}
-$('#modal').addEventListener('input',e=>{if(e.target.id!=='pk-size')return;const st=F||N||TS;if(st&&st.pk)st.pk.size=e.target.value});
-$('#modal').addEventListener('click',e=>{const b=e.target.closest('button[data-pkb]');if(!b)return;const st=F||N||TS;if(!st||!st.pk)return;st.pk.base=b.dataset.pkb;if(F)drawFinish();else if(N)drawIn();else drawTS()});
+$('#modal').addEventListener('input',e=>{if(e.target.id!=='pk-size')return;const st=F||N||TS||XS;if(st&&st.pk)st.pk.size=e.target.value});
+$('#modal').addEventListener('click',e=>{const b=e.target.closest('button[data-pkb]');if(!b)return;const st=F||N||TS||XS;if(!st||!st.pk)return;st.pk.base=b.dataset.pkb;if(F)drawFinish();else if(N)drawIn();else if(TS)drawTS();else drawXS()});
 function expTag(e){
   if(!e)return '<span class="mono" style="color:var(--red)">效期未填</span>';
   const d=Math.round((new Date(e+'T00:00:00+08:00')-new Date(today()+'T00:00:00+08:00'))/864e5);
@@ -1080,6 +1081,15 @@ function extraSec(t){
     (x>0&&t.unit==='箱'?packInline(t.productId,F):'')+
     '<div class="hint extra-hint">'+(x>0?'訂單照常完成；另有 <b class="mono">'+num(x)+'</b>'+esc(u)+' 會記進成品庫存（用這次的批號與上面的有效日期），之後同品項的訂單可以直接用庫存出貨。':'實際做得比訂單多時填在這裡，多出來的會記進成品庫存，之後同品項的訂單可以直接用庫存出貨。')+'</div></div>';
 }
+/* 實際做的比訂單多：多出的量用這次的批號轉進成品庫存（不用另外記得填「多做的數量」） */
+function overSec(t,over){
+  if(!(over>0))return '';
+  const u=t.unit?' '+t.unit:'',lot=curLotText()||(F.lots.length?F.lots[F.lots.length-1].lot:'')||(F.noLot?'無批號':'');
+  return '<div class="sec extra-sec"><div class="lbl"><i class="sn">＋</i>多出 <b class="mono">'+num(over)+'</b>'+esc(u)+' 轉成品庫存'+(lot?'（批號 <span class="mono">'+esc(lot)+'</span>）':'')+'</div>'+
+    '<label class="lbl" for="fexp" style="margin-top:4px">有效日期（不用填：系統自動算 '+esc(autoExp().replace(/-/g,'/'))+'，共 '+shelfMonths()+' 個月）</label><input id="fexp" type="date" value="'+esc(F.expiry||'')+'" style="font-size:20px">'+
+    (t.unit==='箱'?packInline(t.productId,F):'')+
+    '<div class="hint">訂單照常完成 '+num(t.qty)+esc(u)+'；多出的 '+num(over)+esc(u)+' 進成品庫存。其他同品項的訂單如果庫存夠，系統會直接幫它「庫存出貨」。</div></div>';
+}
 function drawFinish(){
   if(!F)return;
   if(F.box)return drawBox();
@@ -1137,8 +1147,9 @@ function drawFinish(){
     const sc=$('#scrim')?$('.sheet').scrollTop:0;$('#modal').innerHTML=h;$('.sheet').scrollTop=sc;return;
   }
   const used=F.lots.reduce((s,l)=>s+l.qty,0),left=t.qty-used,cur=parseInt(F.qty,10)||0,tot=used+cur,u=t.unit?' '+t.unit:'';
-  h+='<div class="sec"><label class="lbl" for="fqty"><i class="sn">4</i>'+(F.noLot?'完成數量（少於訂單的部分會留在看板）':F.lots.length?'這個批號的數量':'這個批號的數量（一筆用到兩個批號時，先填第一批的數量，再按下面「＋ 再加一個批號」）')+'</label>'+
-    '<div class="row" style="flex-wrap:nowrap"><input id="fqty" class="mono" type="number" inputmode="numeric" min="1" max="'+left+'" value="'+esc(F.qty)+'" style="font-size:22px;flex:1"><span class="hint" style="white-space:nowrap">'+esc(t.unit||'')+'</span></div>'+
+  h+='<div class="sec"><label class="lbl" for="fqty"><i class="sn">4</i>'+(F.noLot?'實際做了多少':F.lots.length?'這個批號實際做了多少':'這個批號實際做了多少')+'<span class="lbl-sub">做得比訂單多就照實際填，多的自動轉成品庫存</span></label>'+
+    '<div class="row" style="flex-wrap:nowrap"><input id="fqty" class="mono" type="number" inputmode="numeric" min="1" value="'+esc(F.qty)+'" style="font-size:22px;flex:1"><span class="hint" style="white-space:nowrap">'+esc(t.unit||'')+'</span></div>'+
+    (F.noLot||F.lots.length?'':'<div class="hint">一筆用到兩個批號時，先填第一批的數量，再按「＋ 再加一個批號」</div>')+
     (F.noLot?'':'<button type="button" id="faddlot" style="align-self:flex-start">＋ 再加一個批號</button>')+'</div>';
   if(F.lots.length){
     h+='<div class="sec"><div class="lbl">這筆訂單的批號</div><div style="display:flex;flex-direction:column;gap:6px">'+
@@ -1146,8 +1157,8 @@ function drawFinish(){
       (curLotText()?'<div class="row" style="justify-content:space-between;flex-wrap:nowrap;border:2px dashed var(--gold);border-radius:10px;padding:8px 12px"><span class="mono" style="font-size:20px;font-weight:600">'+esc(curLotText())+'</span><span class="mono">× '+num(cur)+esc(u)+'</span><span class="hint">正在設定</span></div>':'')+
       '</div></div>';
   }
-  h+='<div class="hint" style="font-size:15px">合計 <b class="mono">'+num(tot)+'</b>'+esc(u)+' ／ 訂單 '+num(t.qty)+esc(u)+(tot<t.qty&&tot>0?'，剩 <b class="mono">'+num(t.qty-tot)+'</b>'+esc(u)+' 會留在看板':'')+(tot>t.qty?'　<span style="color:var(--red)">超過訂單數量</span>':'')+'</div>';
-  h+=extraSec(t);
+  h+='<div class="hint" style="font-size:15px">合計 <b class="mono">'+num(tot)+'</b>'+esc(u)+' ／ 訂單 '+num(t.qty)+esc(u)+(tot<t.qty&&tot>0?'，剩 <b class="mono">'+num(t.qty-tot)+'</b>'+esc(u)+' 會留在看板':'')+(tot>t.qty?'　<b style="color:var(--green,#2f7a4f)">多出 '+num(tot-t.qty)+esc(u)+'，會自動轉成品庫存</b>':'')+'</div>';
+  h+=overSec(t,tot-t.qty);
   h+='<div class="err">'+esc(F.err)+'</div><div class="row"><button id="fcancel" style="flex:1">取消</button><button id="fok" class="primary" style="flex:2;min-height:60px;font-size:18px"'+(F.busy?' disabled':'')+'>'+(F.busy?'儲存中…':'確認完成')+'</button></div></div></div>';
   const sc=$('#scrim')?$('.sheet').scrollTop:0;
   $('#modal').innerHTML=h;$('.sheet').scrollTop=sc;
@@ -1249,34 +1260,42 @@ async function boxConfirm(){
   try{
     const r=await api('POST','/api/tasks/'+t.id+'/finish',{operator:F.operator,qty:q,extra:parseInt(F.extra,10)||0,extraExpiry:F.expiry,...pkb,contents:F.box.map(p=>({productId:p.id,lot:F.cont[p.id].lot,date:F.cont[p.id].date}))});
     S.mine.add(t.id);F=null;$('#modal').innerHTML='';
-    celebrate(t.customer,t.productName+' ×'+num(q)+(t.unit?' '+t.unit:'')+(r.rest>0?'（剩 '+num(r.rest)+' 留在看板）':'')+(r.extra?'　＋'+num(r.extra)+' 轉庫存':''),(r.lots||[]).map(shortName));
+    celebrate(t.customer,t.productName+' ×'+num(q)+(t.unit?' '+t.unit:'')+(r.rest>0?'（剩 '+num(r.rest)+' 留在看板）':'')+(r.extra?'　＋'+num(r.extra)+' 轉庫存':'')+autoTxt(r.auto),(r.lots||[]).map(shortName));
     await refresh(true);render(true);
   }catch(e){if(F){F.busy=false;fail(e.message)}}
 }
 
+// 入庫後系統自動用庫存出貨的訂單，接在完成訊息後面
+function autoTxt(a){return a&&a.length?'　→ 有庫存，已自動出貨給 '+[...new Set(a.map(x=>x.customer))].join('、'):''}
 async function finishConfirm(){
   if(F.box)return boxConfirm();
   if(F.batch)return batchConfirm();
   const t=F.t,q=parseInt(F.qty,10);
   const fail=m=>{F.err=m;drawFinish()};
   if(!F.operator)return fail('請先點選操作人');
-  const pkb=packBody(t.productId,F,(parseInt(F.extra,10)||0)>0&&t.unit==='箱');if(!pkb)return fail('請填「一箱有幾桶（瓶）」');
-  if(F.noLot){if(!q||q<1||q>t.qty)return fail('數量需介於 1 到 '+t.qty);F.busy=true;drawFinish();
-    try{const r=await api('POST','/api/tasks/'+t.id+'/finish',{operator:F.operator,noLot:true,qty:q,extra:parseInt(F.extra,10)||0,extraExpiry:F.expiry,...pkb});
+  if(F.noLot){if(!q||q<1)return fail('請填實際做了多少');
+    const over=Math.max(0,q-t.qty),qq=q-over;F.extra=String(over);
+    const pkb=packBody(t.productId,F,over>0&&t.unit==='箱');if(!pkb)return fail('請填「一箱有幾桶（瓶）」');
+    F.busy=true;drawFinish();
+    try{const r=await api('POST','/api/tasks/'+t.id+'/finish',{operator:F.operator,noLot:true,qty:qq,extra:over,extraExpiry:F.expiry,...pkb});
       S.mine.add(t.id);F=null;$('#modal').innerHTML='';const p=S.products.find(x=>x.id===t.productId);if(p)p.no_lot=true;
-      celebrate(t.customer,t.productName+(r.rest>0?'（剩 '+num(r.rest)+(t.unit?' '+t.unit:'')+' 留在看板）':'')+(r.extra?'　＋'+num(r.extra)+' 轉庫存':''),['無批號']);
+      celebrate(t.customer,t.productName+(r.rest>0?'（剩 '+num(r.rest)+(t.unit?' '+t.unit:'')+' 留在看板）':'')+(r.extra?'　＋'+num(r.extra)+' 轉庫存':'')+autoTxt(r.auto),['無批號']);
       await refresh(true);render(true)}catch(e){if(F){F.busy=false;fail(e.message)}}
     return}
   if(!F.cat)return fail('請先選擇產品類別');
   const ce=curLotErr();if(ce)return fail(ce);
-  const lots=F.lots.concat([curLot()]),tot=lots.reduce((s,l)=>s+l.qty,0);
-  if(tot>t.qty)return fail('各批號數量合計 '+tot+'，超過訂單的 '+t.qty);
+  const lots=F.lots.concat([curLot()]).map(l=>({...l})),tot=lots.reduce((s,l)=>s+l.qty,0);
+  // 做多了：超出訂單的部分從最後一個批號扣出來，轉成品庫存
+  const over=Math.max(0,tot-t.qty);
+  if(over>0){const last=lots[lots.length-1];if(last.qty-over<1)return fail('各批號合計 '+tot+'，比訂單多 '+over+'，但最後一個批號只有 '+last.qty+'，請檢查各批號的數量');last.qty-=over}
+  F.extra=String(over);
+  const pkb=packBody(t.productId,F,over>0&&t.unit==='箱');if(!pkb)return fail('請填「一箱有幾桶（瓶）」');
   F.busy=true;drawFinish();
   try{
     F_unit=t.unit||'';
-    const r=await api('POST','/api/tasks/'+t.id+'/finish',{operator:F.operator,extra:parseInt(F.extra,10)||0,extraExpiry:F.expiry,...pkb,lots:lots.map(l=>({cat:l.cat,variety:l.variety,matDate:l.matDate,matArr:l.matArr,seq:l.seq,lot:l.lot,qty:l.qty}))});
+    const r=await api('POST','/api/tasks/'+t.id+'/finish',{operator:F.operator,extra:over,extraExpiry:F.expiry,...pkb,lots:lots.map(l=>({cat:l.cat,variety:l.variety,matDate:l.matDate,matArr:l.matArr,seq:l.seq,lot:l.lot,qty:l.qty}))});
     S.mine.add(t.id);F=null;$('#modal').innerHTML='';
-    celebrate(t.customer,t.productName+(r.rest>0?'（剩 '+num(r.rest)+(F_unit?' '+F_unit:'')+' 留在看板）':'')+(r.extra?'　＋'+num(r.extra)+' 轉庫存':''),r.lots||[r.lot]);
+    celebrate(t.customer,t.productName+(r.rest>0?'（剩 '+num(r.rest)+(F_unit?' '+F_unit:'')+' 留在看板）':'')+(r.extra?'　＋'+num(r.extra)+' 轉庫存':'')+autoTxt(r.auto),r.lots||[r.lot]);
     await refresh(true);render(true);
   }catch(e){if(F){F.busy=false;fail(e.message)}}
 }
@@ -1484,7 +1503,7 @@ function renderOrders(){
   const v=$('#v-orders'),prods=S.products.filter(p=>p.active!==false);
   if(!OF.by){const o=store.get('tsb_op');if(o&&(cfg().people||[]).includes(o))OF.by=o}
   const ed=S.editOrder?S.open.find(t=>t.id===S.editOrder):null;
-  if(ed&&OF.editing!==ed.id){OF.editing=ed.id;OF.method=ed.shipMethod||'';OF.cust=ed.customer;OF.date=ed.shipDate;OF.note=ed.note||'';OF.lines=[{p:String(ed.productId||''),q:String(ed.qty),u:ed.unit||'',s:!!ed.useStock}];OF.addrTouched=false;OF.addrFor='';fillAddr()}
+  if(ed&&OF.editing!==ed.id){OF.editing=ed.id;OF.method=ed.shipMethod||'';OF.cust=ed.customer;OF.date=ed.shipDate;OF.note=ed.note||'';OF.lines=[{p:String(ed.productId||''),q:String(ed.qty),u:ed.unit||'',s:!!ed.useStock,sTouched:!!ed.makeFresh||undefined}];OF.addrTouched=false;OF.addrFor='';fillAddr()}
   if(!ed&&OF.editing){OF.editing=null;resetOrderForm()}
   const names=new Set(S.customers.map(c=>c.name));S.open.concat(S.done).forEach(t=>{if(t.customer)names.add(t.customer)});
   const codeOf={};S.customers.forEach(c=>{if(c.code)codeOf[c.name]=c.code});
@@ -1552,8 +1571,9 @@ function trackInfo(t){
   const ds=t.deliveryStatus;
   if(ds==='delivered')return {k:'ok',s:'已送達 '+fmtTime(t.deliveryAt)+(t.deliveredBy?'　'+t.deliveredBy:'')};
   if(ds==='failed')return {k:'bad',s:'異常：'+(t.deliveryIssue||'')+'　'+(t.deliveredBy||'')};
-  if(t.shipMethod==='公司配送')return t.tripDriver?{k:'go',s:'配送中・'+t.tripDriver}:{k:'go',s:'生產完成・等司機'};
-  return {k:'go',s:'生產完成・待'+(t.shipMethod==='門市自取'?'取貨':'出貨')};
+  const made=t.fromStock?'已庫存出貨':'生產完成';
+  if(t.shipMethod==='公司配送')return t.tripDriver?{k:'go',s:'配送中・'+t.tripDriver}:{k:'go',s:made+'・等司機'};
+  return {k:'go',s:made+'・待'+(t.shipMethod==='門市自取'?'取貨':'出貨')};
 }
 function trackPanel(){
   const me=OF.by||store.get('tsb_op')||'',who=S.trackWho||'me',td=today(),from=addDays(td,-3);
@@ -1583,7 +1603,7 @@ function srcRow(l){
   return '<div class="src-row" style="flex:1 1 100%;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="hint">貨源</span>'+
     '<button type="button" class="chip" data-ls="0" aria-pressed="'+(!l.s)+'" style="min-height:44px;padding:4px 14px">現做</button>'+
     '<button type="button" class="chip" data-ls="1" aria-pressed="'+(!!l.s)+'" style="min-height:44px;padding:4px 14px">用庫存</button>'+
-    '<span class="hint">庫存可用 <b class="mono">'+num(free)+'</b>'+esc(l.u)+(l.s&&+l.q>free?'　<b style="color:var(--green,#3a7)">庫存 '+num(free)+' 先用庫存，其餘 '+num(+l.q-free)+' 自動排現做</b>':'')+(l.s&&+l.q<=free&&+l.q>0?'　<b style="color:var(--green,#3a7)">這張不用生產，直接用庫存出貨</b>':'')+'</span></div>';
+    '<span class="hint">庫存可用 <b class="mono">'+num(free)+'</b>'+esc(l.u)+(l.s&&+l.q>free?'　<b style="color:var(--green,#3a7)">庫存 '+num(free)+' 先用庫存，其餘 '+num(+l.q-free)+' 自動排現做</b>':'')+(l.s&&+l.q<=free&&+l.q>0?'　<b style="color:var(--green,#3a7)">送出後直接庫存出貨，不用生產</b>':'')+(!l.s?'　<span class="hint">指定現做：系統不會拿庫存出這張</span>':'')+'</span></div>';
 }
 function lineIdx(el){const l=el.closest('.oline');return l?+l.dataset.i:-1}
 $('#v-orders').addEventListener('input',e=>{
@@ -1617,12 +1637,12 @@ $('#v-orders').addEventListener('submit',async e=>{
     if(!l.p)return err(n+'請選擇品項');if(!(+l.q>0))return err(n+'數量需大於 0');if(!l.u)return err(n+'請選擇單位（桶、箱、瓶）');
     if(S.editOrder&&i===0&&l.s&&+l.q>stockFreeC(l.p,l.u,+S.editOrder))return err(n+'用庫存的數量超過可用庫存')}
   if(id)S.mineO.add(+id);
-  const itemsOf=ls=>ls.flatMap(l=>{const q=+l.q;if(!l.s)return [{productId:l.p,qty:q,unit:l.u,useStock:false}];const fr=stockFreeC(l.p,l.u,0);if(q<=fr)return [{productId:l.p,qty:q,unit:l.u,useStock:true}];return (fr>0?[{productId:l.p,qty:fr,unit:l.u,useStock:true}]:[]).concat([{productId:l.p,qty:q-fr,unit:l.u,useStock:false}])});
+  const itemsOf=ls=>ls.flatMap(l=>{const q=+l.q;if(!l.s)return [{productId:l.p,qty:q,unit:l.u,useStock:false,makeFresh:l.sTouched===true}];const fr=stockFreeC(l.p,l.u,0);if(q<=fr)return [{productId:l.p,qty:q,unit:l.u,useStock:true}];return (fr>0?[{productId:l.p,qty:fr,unit:l.u,useStock:true}]:[]).concat([{productId:l.p,qty:q-fr,unit:l.u,useStock:false}])});
   const edT=id?S.open.find(t=>t.id===+id):null,extra=id?lines.slice(1):[];
-  const r=await act(()=>id?api('PUT','/api/tasks/'+id,{customer,productId:lines[0].p,qty:lines[0].q,unit:lines[0].u,useStock:!!lines[0].s,shipDate,note,shipMethod,address:(OF.addr||'').trim()})
-      .then(async x=>{if(!extra.length)return x;const y=await api('POST','/api/tasks/batch',{customer,shipDate,note,shipMethod,createdBy:(edT&&edT.createdBy)||OF.by||'',address:(OF.addr||'').trim(),urgent:!!(edT&&edT.urgent),items:itemsOf(extra)});(y.ids||[]).forEach(i=>S.mineO.add(+i));return {...x,ids:y.ids}})
-    :api('POST','/api/tasks/batch',{customer,shipDate,note,shipMethod,createdBy:OF.by,address:(OF.addr||'').trim(),urgent:!!OF.urgent,items:lines.flatMap(l=>{const q=+l.q;if(!l.s)return [{productId:l.p,qty:q,unit:l.u,useStock:false}];const fr=stockFreeC(l.p,l.u,0);if(q<=fr)return [{productId:l.p,qty:q,unit:l.u,useStock:true}];return (fr>0?[{productId:l.p,qty:fr,unit:l.u,useStock:true}]:[]).concat([{productId:l.p,qty:q-fr,unit:l.u,useStock:false}])})}).then(r=>{(r.ids||[]).forEach(i=>S.mineO.add(+i));return r}),
-    id?(extra.length?'訂單已更新，並新增 '+extra.length+' 個品項':'訂單已更新'):(OF.urgent?'緊急單已送出，生產端正在響警報':'已加入排程（'+lines.length+' 個品項）'));
+  const r=await act(()=>id?api('PUT','/api/tasks/'+id,{customer,productId:lines[0].p,qty:lines[0].q,unit:lines[0].u,useStock:!!lines[0].s,makeFresh:!lines[0].s&&lines[0].sTouched===true,shipDate,note,shipMethod,address:(OF.addr||'').trim()})
+      .then(async x=>{if(!extra.length)return x;const y=await api('POST','/api/tasks/batch',{customer,shipDate,note,shipMethod,createdBy:(edT&&edT.createdBy)||OF.by||'',address:(OF.addr||'').trim(),urgent:!!(edT&&edT.urgent),items:itemsOf(extra)});(y.ids||[]).forEach(i=>S.mineO.add(+i));return {...x,ids:y.ids,auto:(x.auto||[]).concat(y.auto||[])}})
+    :api('POST','/api/tasks/batch',{customer,shipDate,note,shipMethod,createdBy:OF.by,address:(OF.addr||'').trim(),urgent:!!OF.urgent,items:lines.flatMap(l=>{const q=+l.q;if(!l.s)return [{productId:l.p,qty:q,unit:l.u,useStock:false,makeFresh:l.sTouched===true}];const fr=stockFreeC(l.p,l.u,0);if(q<=fr)return [{productId:l.p,qty:q,unit:l.u,useStock:true}];return (fr>0?[{productId:l.p,qty:fr,unit:l.u,useStock:true}]:[]).concat([{productId:l.p,qty:q-fr,unit:l.u,useStock:false}])})}).then(r=>{(r.ids||[]).forEach(i=>S.mineO.add(+i));return r}),
+    r=>(id?(extra.length?'訂單已更新，並新增 '+extra.length+' 個品項':'訂單已更新'):(OF.urgent?'緊急單已送出，生產端正在響警報':'已加入排程（'+lines.length+' 個品項）'))+(r&&r.auto&&r.auto.length?'；其中 '+r.auto.length+' 項有庫存，已直接庫存出貨（不用生產）':''));
   if(r&&r.ids)r.ids.forEach(i=>S.ack.add(i+':*'));saveAck();
   if(r&&!id)lpLearn(customer,lines);
   if(r&&!id&&LPQ.lineId)LPQ.taskIds=(LPQ.taskIds||[]).concat(r.ids||[]);
@@ -1663,8 +1683,8 @@ function renderRecords(){
     '<div class="row rec-bar" style="margin-top:8px;align-items:center"><b>列印出貨單</b><input type="date" id="dn-date" value="'+esc(S.dnDate||today())+'" style="max-width:190px"><select id="dn-meth" style="max-width:170px">'+['','公司配送','物流配送','門市自取'].map(m=>'<option value="'+m+'"'+((S.dnMeth===undefined?'公司配送':S.dnMeth)===m?' selected':'')+'>'+(m||'全部出貨方式')+'</option>').join('')+'</select><button class="btnlink" id="dn-print" type="button">列印</button><span class="hint">每位客戶一張，帶入批號與庫存出貨的有效日期</span></div>';
   if(!S.done.length)h+='<div class="empty"><b>還沒有生產紀錄</b>在看板上按「完成生產」後，紀錄會出現在這裡，可以用批號回查。</div>';
   else h+='<p class="hint">共 '+rows.length+' 筆</p><div class="tbl-wrap"><table><thead><tr><th>完成時間</th><th>批號</th><th>品項</th><th>數量</th><th>客戶</th><th>出貨日</th><th>出貨方式</th><th>操作人</th><th></th></tr></thead><tbody>'+rows.map(t=>
-   '<tr><td class="mono">'+fmtTime(t.completedAt)+'</td><td class="lotcell">'+(t.contents?t.contents.map(c=>'<div><span class="stamp sm">'+esc(c.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">'+esc(shortName(c.name))+'　'+esc(c.date.slice(5).replace('-','/'))+'</span></div>').join(''):(t.shipLots&&t.shipLots.length?t.shipLots.map(x=>'<div><span class="stamp sm">'+esc(x.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">×'+num(x.qty)+'　'+(x.expiry?'效期 '+esc(x.expiry.replace(/-/g,'/')):'效期未填')+'</span></div>').join(''):'<span class="stamp">'+esc(t.lot)+'</span>'))+(t.lotHistory&&t.lotHistory.length?'<div class="hint">曾修改 '+t.lotHistory.length+' 次</div>':'')+'</td><td>'+esc(t.productName)+'</td><td class="mono">'+qtyU(t)+(t.orderedQty&&t.orderedQty!==t.qty?'<div class="hint">訂單 '+num(t.orderedQty)+'</div>':'')+'</td><td>'+esc(t.customer)+'</td><td class="mono">'+esc(t.shipDate)+'</td><td>'+(t.shipMethod?methodPill(t):'<span class="hint">—</span>')+'</td><td>'+esc(t.operator)+'</td>'+
-   '<td>'+(t.contents?'<span class="pill p-box">禮盒</span>':'<button data-rlot="'+t.id+'">改批號</button>')+(t.deliveryStatus==='delivered'||t.deliveryStatus==='failed'?'':' <button data-rmeth="'+t.id+'">改出貨方式</button>')+(canToStock(t)?' <button data-rtostock="'+t.id+'" title="客戶取消或不要了，貨轉成成品庫存">轉成庫存</button>':'')+'</td></tr>').join('')+'</tbody></table></div>';
+   '<tr><td class="mono">'+fmtTime(t.completedAt)+'</td><td class="lotcell">'+(t.contents?t.contents.map(c=>'<div><span class="stamp sm">'+esc(c.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">'+esc(shortName(c.name))+'　'+esc(c.date.slice(5).replace('-','/'))+'</span></div>').join(''):(t.shipLots&&t.shipLots.length?t.shipLots.map(x=>'<div><span class="stamp sm">'+esc(x.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">×'+num(x.qty)+'　'+(x.expiry?'效期 '+esc(x.expiry.replace(/-/g,'/')):'效期未填')+'</span></div>').join(''):'<span class="stamp">'+esc(t.lot)+'</span>'))+(t.lotHistory&&t.lotHistory.length?'<div class="hint">曾修改 '+t.lotHistory.length+' 次</div>':'')+'</td><td>'+esc(t.productName)+(t.fromStock?'<div><span class="pill p-stock">'+(t.operator==='庫存自動出貨'?'庫存自動出貨':'庫存出貨')+'</span></div>':'')+'</td><td class="mono">'+qtyU(t)+(t.orderedQty&&t.orderedQty!==t.qty?'<div class="hint">訂單 '+num(t.orderedQty)+'</div>':'')+((S.extras||{})[t.id]?'<div class="hint" style="color:var(--green,#2f7a4f)">＋多做 '+S.extras[t.id].map(([n,u])=>num(n)+(u?' '+u:'')).join('、')+' 已入庫</div>':'')+'</td><td>'+esc(t.customer)+'</td><td class="mono">'+esc(t.shipDate)+'</td><td>'+(t.shipMethod?methodPill(t):'<span class="hint">—</span>')+'</td><td>'+esc(t.operator)+'</td>'+
+   '<td>'+(t.contents?'<span class="pill p-box">禮盒</span>':'<button data-rlot="'+t.id+'">改批號</button>')+(t.deliveryStatus==='delivered'||t.deliveryStatus==='failed'?'':' <button data-rmeth="'+t.id+'">改出貨方式</button>')+(canExtra(t)?' <button data-rextra="'+t.id+'" title="完成時忘了填多做的數量，在這裡補進成品庫存">＋補登多做</button>':'')+(canToStock(t)?' <button data-rtostock="'+t.id+'" title="客戶取消或不要了，貨轉成成品庫存">轉成庫存</button>':'')+'</td></tr>').join('')+'</tbody></table></div>';
   v.innerHTML=h;
 }
 $('#v-records').addEventListener('click',async e=>{if(!e.target.closest('#rexp'))return;
@@ -1698,6 +1718,35 @@ $('#modal').addEventListener('click',async e=>{
   TS.busy=true;drawTS();
   try{store.set('tsb_op',TS.operator);await api('POST','/api/tasks/'+t.id+'/to-stock',{operator:TS.operator,expiry:TS.exp,...pkb});TS=null;$('#modal').innerHTML='';toast('已轉成庫存');await refresh(true);render(true)}
   catch(er){if(TS){TS.busy=false;fail(er.message)}}
+});
+/* 補登多做：完成時忘了填，事後把多做的數量補進成品庫存（用這張單的批號） */
+const canExtra=t=>t.status==='done'&&!t.fromStock&&t.deliveryStatus!=='legacy'&&!(t.note||'').includes('已轉庫存')&&t.completedAt&&(Date.now()-new Date(t.completedAt).getTime()<60*864e5);
+let XS=null;
+function openExtra(t){const op=store.get('tsb_op');XS={t,q:'',exp:'',operator:(cfg().people||[]).includes(op)?op:'',err:'',busy:false};drawXS();setTimeout(()=>{const i=$('#xs-q');if(i)i.focus()},50)}
+function drawXS(){
+  if(!XS)return;const t=XS.t,people=cfg().people||[],lots=String(t.lot||'').split('、').filter(Boolean),lot=lots.length?lots[lots.length-1]:'無批號';
+  $('#modal').innerHTML='<div class="scrim" id="xscrim"><div class="sheet" role="dialog" aria-modal="true" aria-label="補登多做的數量">'+
+    '<div class="sheet-h"><div class="cust"><span class="cust-tag">補登多做</span>'+esc(t.customer)+'</div><div class="pname">'+esc(shortName(t.productName))+' <span class="mono">× '+qtyU(t)+'</span>　批號 <span class="mono">'+esc(lot)+'</span></div><div class="hint">完成時 '+esc(fmtTime(t.completedAt))+'・'+esc(t.operator||'')+'</div></div>'+
+    '<div class="sec"><div class="lbl"><i class="sn">1</i>操作人</div><div class="chips">'+people.map(n=>'<button type="button" class="chip" data-xsop="'+esc(n)+'" aria-pressed="'+(XS.operator===n)+'">'+esc(n)+'</button>').join('')+'</div></div>'+
+    '<div class="sec"><label class="lbl" for="xs-q"><i class="sn">2</i>多做了多少（訂單以外、要放庫存的量）</label><div class="row" style="flex-wrap:nowrap"><input id="xs-q" class="mono" type="number" inputmode="numeric" min="1" value="'+esc(XS.q)+'" style="font-size:22px;flex:1"><span class="hint">'+esc(t.unit||'')+'</span></div></div>'+
+    '<div class="sec"><label class="lbl" for="xs-exp"><i class="sn">3</i>有效日期（不填：自動 '+esc(addMonthsISO(t.completedAt?tpDay(t.completedAt):today(),shelfMonths()).replace(/-/g,'/'))+'）</label><input id="xs-exp" type="date" style="font-size:22px" value="'+esc(XS.exp)+'"></div>'+
+    (t.unit==='箱'?packInline(t.productId,XS):'')+
+    '<div class="hint">補進成品庫存（批號 '+esc(lot)+'）。其他同品項的訂單如果庫存夠，系統會直接幫它「庫存出貨」。</div>'+
+    '<div class="err">'+esc(XS.err)+'</div><div class="row"><button type="button" id="xscancel" style="flex:1">取消</button><button type="button" id="xsok" class="primary" style="flex:2;min-height:60px;font-size:18px"'+(XS.busy?' disabled':'')+'>'+(XS.busy?'儲存中…':'確認補登')+'</button></div></div></div>'}
+$('#modal').addEventListener('input',e=>{if(!XS)return;if(e.target.id==='xs-q')XS.q=e.target.value;if(e.target.id==='xs-exp')XS.exp=e.target.value});
+$('#modal').addEventListener('click',async e=>{
+  if(!XS)return;
+  if(e.target.id==='xscrim'||e.target.id==='xscancel'){XS=null;$('#modal').innerHTML='';return}
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.xsop!==undefined){XS.operator=b.dataset.xsop;XS.err='';return drawXS()}
+  if(b.id!=='xsok')return;
+  const t=XS.t,fail=m=>{XS.err=m;drawXS()},q=parseInt(XS.q,10);
+  if(!XS.operator)return fail('請先點選操作人');
+  if(!(q>0))return fail('請填多做的數量');
+  const pkb=packBody(t.productId,XS,t.unit==='箱');if(!pkb)return fail('請填「一箱有幾桶（瓶）」');
+  XS.busy=true;drawXS();
+  try{store.set('tsb_op',XS.operator);const r=await api('POST','/api/tasks/'+t.id+'/extra',{operator:XS.operator,qty:q,expiry:XS.exp,...pkb});XS=null;$('#modal').innerHTML='';toast('已補登：'+num(q)+(t.unit?' '+t.unit:'')+' 進成品庫存（批號 '+r.lot+'）'+autoTxt(r.auto),8000);await refresh(true);render(true)}
+  catch(er){if(XS){XS.busy=false;fail(er.message)}}
 });
 /* set one product's pack size (一箱幾桶) from the order screen */
 let PK=null;
@@ -1762,7 +1811,7 @@ function printNotes(date,meth){
   w.document.close();w.focus();setTimeout(()=>{try{w.print()}catch(_){}},500)}
 $('#v-records').addEventListener('change',e=>{if(e.target.id==='dn-date')S.dnDate=e.target.value;if(e.target.id==='dn-meth')S.dnMeth=e.target.value});
 $('#v-records').addEventListener('click',e=>{if(e.target.closest('#dn-print')){printNotes(($('#dn-date')||{}).value||today(),($('#dn-meth')||{}).value||'');return}});
-$('#v-records').addEventListener('click',e=>{const sb=e.target.closest('button[data-rtostock]');if(sb){const t=S.done.find(x=>x.id===+sb.dataset.rtostock);if(t)openToStock(t);return}const mb=e.target.closest('button[data-rmeth]');if(mb){const t=S.done.find(x=>x.id===+mb.dataset.rmeth);if(t){const c=S.customers.find(x=>x.name===t.customer);MM={t,m:t.shipMethod||'公司配送',addr:(c&&c.address)||'',sib:true,err:'',busy:false};drawMeth()}return}const b=e.target.closest('button[data-rlot]');if(!b)return;const t=S.done.find(x=>x.id===+b.dataset.rlot);if(t)openLotEdit(t)});
+$('#v-records').addEventListener('click',e=>{const xb=e.target.closest('button[data-rextra]');if(xb){const t=S.done.find(x=>x.id===+xb.dataset.rextra);if(t)openExtra(t);return}const sb=e.target.closest('button[data-rtostock]');if(sb){const t=S.done.find(x=>x.id===+sb.dataset.rtostock);if(t)openToStock(t);return}const mb=e.target.closest('button[data-rmeth]');if(mb){const t=S.done.find(x=>x.id===+mb.dataset.rmeth);if(t){const c=S.customers.find(x=>x.name===t.customer);MM={t,m:t.shipMethod||'公司配送',addr:(c&&c.address)||'',sib:true,err:'',busy:false};drawMeth()}return}const b=e.target.closest('button[data-rlot]');if(!b)return;const t=S.done.find(x=>x.id===+b.dataset.rlot);if(t)openLotEdit(t)});
 function openLotEdit(t){
   $('#modal').innerHTML='<div class="scrim" id="lscrim"><form class="sheet" id="lform" role="dialog" aria-modal="true" aria-label="修改批號"><div class="pname">修改批號</div><div class="hint">'+esc(t.productName)+' × '+qtyU(t)+'　'+esc(t.customer)+'</div>'+
   '<label class="f" for="lnew">新批號<input id="lnew" class="mono" autocomplete="off" style="font-size:24px;text-transform:uppercase" value="'+esc(t.lot)+'"></label>'+
