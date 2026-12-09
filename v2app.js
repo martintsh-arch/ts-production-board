@@ -379,7 +379,7 @@ async function saveDraft(){
   const ls=dr.lines.filter(l=>l.p||l.q);
   if(!ls.length)return toast('請至少一個品項');
   for(const l of ls){if(!l.p)return toast('有一行還沒選品項');if(!parseInt(l.q,10))return toast('有一行還沒填數量');if(!l.u)return toast('有一行還沒選單位')}
-  const r=await act(()=>api('POST','/api/tasks/batch',{customer:dr.customer,shipDate:dr.date,shipMethod:dr.method,note:dr.note,urgent:dr.urgent,createdBy:S.op,address:dr.address,items:ls.map(l=>({productId:+l.p,qty:+l.q,unit:l.u}))}),r=>'已建單：'+dr.customer+' '+r.created+' 個品項');
+  const r=await act(()=>api('POST','/api/tasks/batch',{customer:dr.customer,shipDate:dr.date,shipMethod:dr.method,note:dr.note,urgent:dr.urgent,createdBy:S.op,address:dr.address,items:ls.map(l=>({productId:+l.p,qty:+l.q,unit:l.u}))}),r=>'已建單：'+dr.customer+' '+r.created+' 個品項'+(r.auto&&r.auto.length?'，其中 '+r.auto.length+' 項有庫存，已直接庫存出貨':''));
   if(!r)return;
   // remember how this LINE message named things
   const Pp=[],C=[];ls.forEach(l=>{if(l.raw&&l.p&&!l.fromHist){const k=LP.key(l.raw);if(k)Pp.push({key:k,productId:+l.p,customer:dr.customer})}});
@@ -499,7 +499,8 @@ async function produce(key){
   const al=fxAlloc(row,qty,unit);
   try{const r=await api('POST','/api/v2/produce',body);
     const got=al.out.filter(a=>a.c==='c-ok').map(a=>a.who);
-    toast('已入庫 '+r.lot+' · '+qty+' '+unit+(got.length?'，可出給：'+got.join('、'):'')+(al.rest?'；留庫存 '+al.rest:''),8000);
+    const sent=[...new Set((r.auto||[]).map(a=>a.customer))];
+    toast('已入庫 '+r.lot+' · '+qty+' '+unit+(sent.length?'，已自動庫存出貨給：'+sent.join('、'):got.length?'，可出給：'+got.join('、'):'')+(al.rest?'；留庫存 '+al.rest:''),8000);
     delete F.qty[key];delete F.lot[key];delete F.unit[key];delete F.prev[p.id];F.other='';F.kp='';
     await refresh(true);
   }catch(e){toast(e.message)}finally{F.busy=false;render()}
