@@ -5,7 +5,7 @@ const path = require('path');
 
 module.exports = function mountV2(app, d) {
   const { pool, wrap, UserError, str, isDate, bump, getConfig, taipeiDate, lotPrefix, isAuto, LOT_RE, NO_LOT, UNITS,
-    toLedger, defaultExpiry, dRoute, driversOf, rowTask, nextSeq, createOrders } = d;
+    toLedger, defaultExpiry, dRoute, driversOf, rowTask, nextSeq, createOrders, autoFromStock } = d;
   const LP = require('./lp');
 
   pool.query(`CREATE TABLE IF NOT EXISTS delivery_photos (
@@ -182,9 +182,10 @@ module.exports = function mountV2(app, d) {
       await client.query(
         `INSERT INTO stock_moves (product_id, product_name, unit, lot, expiry, qty, kind, operator, note) VALUES ($1,$2,$3,$4,$5,$6,'make',$7,$8)`,
         [pid, p.name, L.unit, lot, expiry, L.qty, operator, note]);
+      const auto = autoFromStock ? await autoFromStock(client, [pid]) : [];
       await bump(client);
       await client.query('COMMIT');
-      res.json({ ok: true, lot, expiry, qty, unit });
+      res.json({ ok: true, lot, expiry, qty, unit, auto });
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   }));
 
@@ -267,7 +268,8 @@ module.exports = function mountV2(app, d) {
            VALUES ($1,$2,$3,$4,$5,$6,'return',$7,$8,$9,'取消備貨，退回庫存')`,
           [t.product_id, t.product_name, m.unit, m.lot, m.expiry, -m.n, t.id, t.customer, operator]);
       }
-      await client.query(`UPDATE tasks SET status='open', lot=NULL, completed_at=NULL, operator=NULL, from_stock=FALSE, ship_lots='[]' WHERE id=$1`, [t.id]);
+      // 退回後改成人工決定（make_fresh），系統不會自動再把它庫存出貨
+      await client.query(`UPDATE tasks SET status='open', lot=NULL, completed_at=NULL, operator=NULL, from_stock=FALSE, ship_lots='[]', make_fresh=TRUE WHERE id=$1`, [t.id]);
       await bump(client);
       await client.query('COMMIT');
       res.json({ ok: true });
