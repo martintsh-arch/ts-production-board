@@ -127,6 +127,7 @@ async function migrate() {
     ALTER TABLE tasks ADD COLUMN IF NOT EXISTS hold_until DATE;
     ALTER TABLE tasks ADD COLUMN IF NOT EXISTS hold_reason TEXT NOT NULL DEFAULT '';
     ALTER TABLE tasks ADD COLUMN IF NOT EXISTS make_fresh BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE tasks ADD COLUMN IF NOT EXISTS edit_log JSONB NOT NULL DEFAULT '[]'::jsonb;
     CREATE TABLE IF NOT EXISTS plan_runs (
       id SERIAL PRIMARY KEY,
       at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -254,7 +255,7 @@ function rowTask(r) {
     cat: r.cat, variety: r.variety, qty: r.qty, orderedQty: r.ordered_qty, shipDate: r.ship_date,
     note: r.note, status: r.status, order: r.sort_order, lot: r.lot,
     completedAt: r.completed_at, operator: r.operator, matDate: r.mat_date, matArr: r.mat_arr,
-    unit: r.unit || '', contents: r.contents || null, parentId: r.parent_id, lotHistory: r.lot_history, createdAt: r.created_at,
+    unit: r.unit || '', contents: r.contents || null, parentId: r.parent_id, lotHistory: r.lot_history, editLog: r.edit_log || [], createdAt: r.created_at,
     urgent: !!r.urgent, urgentAt: r.urgent_at, shipMethod: r.ship_method || '',
     deliveryStatus: r.delivery_status || '', deliveryAt: r.delivery_at || null, deliveredBy: r.delivered_by || '', deliveryIssue: r.delivery_issue || '', tripId: r.trip_id || null, tripDriver: r.trip_driver || '', createdBy: r.created_by || '', fromStock: !!r.from_stock, useStock: !!r.use_stock, makeFresh: !!r.make_fresh, locked: !!r.locked, startedAt: r.started_at || null, holdUntil: r.hold_until || null, holdReason: r.hold_reason || '',
   };
@@ -1611,6 +1612,166 @@ app.post('/api/tasks/:id/lot', wrap(async (req, res) => {
     }
     await client.query('COMMIT');
     res.json({ ok: true });
+  } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+}));
+
+/* 生產紀錄回頭修改：客戶、品項、數量、批號、多做轉庫存、出貨日、操作人、完成時間、備註。
+   每次修改都留紀錄（誰、何時、改了什麼）。批號改了，庫存和用這批出貨的單一起改，出貨單才不會印錯。 */
+const EDIT_LABEL = { customer: '客戶', product: '品項', qty: '數量', unit: '單位', lot: '批號', shipDate: '出貨日', operator: '操作人', completedAt: '完成時間', note: '備註', extra: '多做轉庫存' };
+function parseTaipeiDT(v) { // 'YYYY-MM-DDTHH:MM'（台灣時間）
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(String(v || ''));
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 8, +m[5]));
+  return isNaN(d) ? null : d;
+}
+app.post('/api/tasks/:id/edit-done', wrap(async (req, res) => {
+  const b = req.body || {};
+  const editor = str(b.editor, 20);
+  if (!editor) throw new UserError('請先點選是誰在修改');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(`SELECT * FROM tasks WHERE id=$1 FOR UPDATE`, [req.params.id]);
+    const t = rows[0];
+    if (!t || t.status !== 'done') throw new UserError('只有已完成的紀錄能在這裡修改；還沒完成的請到訂單修改');
+    const ch = {}, set = {};
+    const { rows: ex } = await client.query(
+      `SELECT unit, lot, expiry, SUM(qty)::int AS n FROM stock_moves WHERE task_id=$1 AND kind='make' AND note NOT LIKE '訂單轉庫存%' GROUP BY unit, lot, expiry`, [t.id]);
+    const hasExtra = ex.some((e) => e.n !== 0);
+    // 客戶
+    if (b.customer !== undefined) {
+      const c = str(b.customer, 60);
+      if (!c) throw new UserError('客戶不能空白');
+      if (c !== t.customer) { ch.customer = [t.customer, c]; set.customer = c; }
+    }
+    // 品項
+    if (b.productId !== undefined && +b.productId !== t.product_id) {
+      if (t.from_stock) throw new UserError('庫存出貨的單不能改品項：請按視窗裡的「退回庫存」，訂單回到待生產後再改');
+      if (t.contents) throw new UserError('禮盒紀錄不能改品項');
+      if (hasExtra) throw new UserError('這筆有多做轉進庫存，不能直接改品項：請先把「多做轉庫存」改成 0');
+      const { rows: pr } = await client.query('SELECT * FROM products WHERE id=$1', [parseInt(b.productId, 10) || 0]);
+      if (!pr[0]) throw new UserError('找不到這個品項');
+      ch.product = [t.product_name, pr[0].name];
+      Object.assign(set, { product_id: pr[0].id, product_name: pr[0].name, cat: pr[0].cat, variety: pr[0].variety });
+    }
+    // 數量、單位
+    if (b.qty !== undefined || b.unit !== undefined) {
+      const q = b.qty === undefined ? t.qty : parseInt(b.qty, 10), u = b.unit === undefined ? (t.unit || '') : str(b.unit, 4);
+      if (!(q >= 1 && q <= 100000)) throw new UserError('數量要是 1 以上的整數');
+      if (u && !UNITS.includes(u)) throw new UserError('單位只能是桶、箱或瓶');
+      if ((q !== t.qty || u !== (t.unit || '')) && t.from_stock) throw new UserError('庫存出貨的單不能改數量或單位：請按視窗裡的「退回庫存」，訂單回到待生產後再改');
+      if (q !== t.qty) { ch.qty = [t.qty, q]; set.qty = q; }
+      if (u !== (t.unit || '')) { ch.unit = [t.unit || '', u]; set.unit = u; }
+    }
+    // 出貨日、操作人、備註、完成時間
+    if (b.shipDate !== undefined) {
+      const d = str(b.shipDate, 10);
+      if (!isDate(d)) throw new UserError('出貨日格式不對');
+      const cur = typeof t.ship_date === 'string' ? t.ship_date.slice(0, 10) : taipeiDate(t.ship_date);
+      if (d !== cur) {
+        if (t.trip_id && !['delivered', 'failed'].includes(t.delivery_status)) throw new UserError('司機已經把這張排進路線了，要改出貨日請先從路線拿掉');
+        ch.shipDate = [cur, d]; set.ship_date = d;
+      }
+    }
+    if (b.operator !== undefined) {
+      const o = str(b.operator, 20);
+      if (!o) throw new UserError('操作人不能空白');
+      if (o !== (t.operator || '')) { ch.operator = [t.operator || '', o]; set.operator = o; }
+    }
+    if (b.note !== undefined) {
+      const n = str(b.note, 200);
+      if (n !== (t.note || '')) { ch.note = [t.note || '', n]; set.note = n; }
+    }
+    if (b.completedAt) {
+      const d = parseTaipeiDT(b.completedAt);
+      if (!d) throw new UserError('完成時間格式不對');
+      if (d.getTime() > Date.now() + 5 * 60000) throw new UserError('完成時間不能是未來');
+      if (d.getTime() < Date.now() - 400 * 86400000) throw new UserError('完成時間太早了');
+      if (!t.completed_at || Math.abs(d - new Date(t.completed_at)) >= 60000) { ch.completedAt = [t.completed_at, d.toISOString()]; set.completed_at = d.toISOString(); }
+    }
+    // 批號（可以一次改好幾個批號）
+    const lotNote = [];
+    if (Array.isArray(b.lots)) {
+      const oldLots = String(t.lot || '').split('、').map((x) => x.trim());
+      if (b.lots.length !== oldLots.length) throw new UserError('批號數量對不上，請重新整理');
+      const newLots = b.lots.map((x) => str(x, 30).toUpperCase().replace(/\s/g, ''));
+      if (newLots.join('、') !== String(t.lot || '')) {
+        if (t.from_stock) throw new UserError('庫存出貨的批號由庫存決定，不能在這裡改；要改請到「庫存」改那一批的批號');
+        if (t.contents) throw new UserError('禮盒的內容物批號不能在這裡改');
+        newLots.forEach((l) => { if (!(LOT_RE.test(l) || l === NO_LOT)) throw new UserError(LOT_FMT); });
+        const pid = set.product_id || t.product_id;
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['stock' + pid]);
+        for (let i = 0; i < oldLots.length; i++) {
+          const from = oldLots[i], to = newLots[i];
+          if (from === to) continue;
+          // 這張單多做進庫存的那一批也要改名；如果同一批號也有別的生產入庫，就只改這張單自己的那部分
+          const { rows: others } = await client.query(
+            `SELECT 1 FROM stock_moves WHERE product_id=$1 AND lot=$2 AND kind IN ('make','in','adjust') AND (task_id IS DISTINCT FROM $3) LIMIT 1`, [pid, from, t.id]);
+          const { rows: mine } = await client.query(`SELECT 1 FROM stock_moves WHERE task_id=$1 AND lot=$2 AND kind='make' LIMIT 1`, [t.id, from]);
+          if (mine.length && !others.length) {
+            await client.query(`UPDATE stock_moves SET lot=$3 WHERE product_id=$1 AND lot=$2`, [pid, from, to]);
+            const { rows: used } = await client.query(
+              `SELECT id, lot, ship_lots FROM tasks WHERE product_id=$1 AND from_stock AND ship_lots @> $2::jsonb FOR UPDATE`, [pid, JSON.stringify([{ lot: from }])]);
+            for (const u of used) {
+              const sl = (u.ship_lots || []).map((x) => (x.lot === from ? { ...x, lot: to } : x));
+              const lt = String(u.lot || '').split('、').map((x) => (x === from ? to : x)).join('、');
+              await client.query(`UPDATE tasks SET ship_lots=$1, lot=$2 WHERE id=$3`, [JSON.stringify(sl), lt, u.id]);
+            }
+            if (used.length) lotNote.push('用這批出貨的 ' + used.length + ' 張單也一起改了');
+          } else if (mine.length) {
+            const { rows: bal } = await client.query(`SELECT COALESCE(SUM(qty),0)::int AS n FROM stock_moves WHERE product_id=$1 AND lot=$2`, [pid, from]);
+            const myN = ex.filter((e) => e.lot === from).reduce((a, e) => a + e.n, 0);
+            if (bal[0].n < myN) throw new UserError('批號 ' + from + ' 多做的庫存已經出貨了一部分，又和別的生產同批號，不能自動改；請先到「庫存」調整');
+            await client.query(`UPDATE stock_moves SET lot=$3 WHERE task_id=$1 AND lot=$2 AND kind='make'`, [t.id, from, to]);
+          }
+        }
+        const lot = newLots.join('、');
+        ch.lot = [t.lot, lot];
+        set.lot = lot;
+        set.lot_history = JSON.stringify((t.lot_history || []).concat([{ at: new Date().toISOString(), from: t.lot, to: lot }]));
+      }
+    }
+    // 多做轉庫存的數量（打錯了改正）
+    let autoOut = [];
+    if (Array.isArray(b.extras)) {
+      if (t.from_stock) throw new UserError('庫存出貨的單沒有多做');
+      const pid = set.product_id || t.product_id;
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['stock' + pid]);
+      for (const e of b.extras) {
+        const unit = str(e.unit, 4), want = parseInt(e.n, 10);
+        if (!(want >= 0 && want <= 100000)) throw new UserError('多做的數量要是 0 以上的整數');
+        const rowsU = ex.filter((x) => x.unit === unit);
+        const cur = rowsU.reduce((a, x) => a + x.n, 0);
+        if (want === cur) continue;
+        if (!rowsU.length) throw new UserError('這筆沒有多做紀錄；要新增請用「＋補登多做」');
+        const lot = set.lot ? String(set.lot).split('、').slice(-1)[0] : rowsU[rowsU.length - 1].lot;
+        const exp = rowsU[rowsU.length - 1].expiry || '';
+        const delta = want - cur;
+        if (delta < 0) {
+          const { rows: bal } = await client.query(`SELECT COALESCE(SUM(qty),0)::int AS n FROM stock_moves WHERE product_id=$1 AND unit=$2 AND lot=$3`, [pid, unit, lot]);
+          if (bal[0].n < -delta) throw new UserError('多做的庫存已經出貨了 ' + (cur - bal[0].n) + ' ' + unit + '，最少只能改成 ' + (cur - bal[0].n));
+        }
+        await client.query(
+          `INSERT INTO stock_moves (product_id, product_name, unit, lot, expiry, qty, kind, task_id, customer, operator, note) VALUES ($1,$2,$3,$4,$5,$6,'make',$7,$8,$9,'修正多做數量')`,
+          [pid, set.product_name || t.product_name, unit, lot, exp, delta, t.id, set.customer || t.customer, editor]);
+        ch.extra = [cur + ' ' + unit, want + ' ' + unit];
+        if (delta > 0) autoOut = autoOut.concat(await autoFromStock(client, [pid]));
+      }
+    }
+    const keys = Object.keys(ch);
+    if (!keys.length) { await client.query('ROLLBACK'); return res.json({ ok: true, changed: [] }); }
+    const cols = Object.keys(set);
+    if (cols.length) {
+      const log = (t.edit_log || []).concat([{ at: new Date().toISOString(), by: editor, ch }]).slice(-50);
+      cols.push('edit_log'); set.edit_log = JSON.stringify(log);
+      await client.query(`UPDATE tasks SET ${cols.map((c, i) => c + '=$' + (i + 2)).join(', ')} WHERE id=$1`, [t.id, ...cols.map((c) => set[c])]);
+    } else {
+      const log = (t.edit_log || []).concat([{ at: new Date().toISOString(), by: editor, ch }]).slice(-50);
+      await client.query(`UPDATE tasks SET edit_log=$2 WHERE id=$1`, [t.id, JSON.stringify(log)]);
+    }
+    await bump(client);
+    await client.query('COMMIT');
+    res.json({ ok: true, changed: keys.map((k) => EDIT_LABEL[k] || k), note: lotNote.join('；'), auto: autoOut });
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
 }));
 
