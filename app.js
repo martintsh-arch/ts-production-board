@@ -1683,8 +1683,8 @@ function renderRecords(){
     '<div class="row rec-bar" style="margin-top:8px;align-items:center"><b>列印出貨單</b><input type="date" id="dn-date" value="'+esc(S.dnDate||today())+'" style="max-width:190px"><select id="dn-meth" style="max-width:170px">'+['','公司配送','物流配送','門市自取'].map(m=>'<option value="'+m+'"'+((S.dnMeth===undefined?'公司配送':S.dnMeth)===m?' selected':'')+'>'+(m||'全部出貨方式')+'</option>').join('')+'</select><button class="btnlink" id="dn-print" type="button">列印</button><span class="hint">每位客戶一張，帶入批號與庫存出貨的有效日期</span></div>';
   if(!S.done.length)h+='<div class="empty"><b>還沒有生產紀錄</b>在看板上按「完成生產」後，紀錄會出現在這裡，可以用批號回查。</div>';
   else h+='<p class="hint">共 '+rows.length+' 筆</p><div class="tbl-wrap"><table><thead><tr><th>完成時間</th><th>批號</th><th>品項</th><th>數量</th><th>客戶</th><th>出貨日</th><th>出貨方式</th><th>操作人</th><th></th></tr></thead><tbody>'+rows.map(t=>
-   '<tr><td class="mono">'+fmtTime(t.completedAt)+'</td><td class="lotcell">'+(t.contents?t.contents.map(c=>'<div><span class="stamp sm">'+esc(c.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">'+esc(shortName(c.name))+'　'+esc(c.date.slice(5).replace('-','/'))+'</span></div>').join(''):(t.shipLots&&t.shipLots.length?t.shipLots.map(x=>'<div><span class="stamp sm">'+esc(x.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">×'+num(x.qty)+'　'+(x.expiry?'效期 '+esc(x.expiry.replace(/-/g,'/')):'效期未填')+'</span></div>').join(''):'<span class="stamp">'+esc(t.lot)+'</span>'))+(t.lotHistory&&t.lotHistory.length?'<div class="hint">曾修改 '+t.lotHistory.length+' 次</div>':'')+'</td><td>'+esc(t.productName)+(t.fromStock?'<div><span class="pill p-stock">'+(t.operator==='庫存自動出貨'?'庫存自動出貨':'庫存出貨')+'</span></div>':'')+'</td><td class="mono">'+qtyU(t)+(t.orderedQty&&t.orderedQty!==t.qty?'<div class="hint">訂單 '+num(t.orderedQty)+'</div>':'')+((S.extras||{})[t.id]?'<div class="hint" style="color:var(--green,#2f7a4f)">＋多做 '+S.extras[t.id].map(([n,u])=>num(n)+(u?' '+u:'')).join('、')+' 已入庫</div>':'')+'</td><td>'+esc(t.customer)+'</td><td class="mono">'+esc(t.shipDate)+'</td><td>'+(t.shipMethod?methodPill(t):'<span class="hint">—</span>')+'</td><td>'+esc(t.operator)+'</td>'+
-   '<td>'+(t.contents?'<span class="pill p-box">禮盒</span>':'<button data-rlot="'+t.id+'">改批號</button>')+(t.deliveryStatus==='delivered'||t.deliveryStatus==='failed'?'':' <button data-rmeth="'+t.id+'">改出貨方式</button>')+(canExtra(t)?' <button data-rextra="'+t.id+'" title="完成時忘了填多做的數量，在這裡補進成品庫存">＋補登多做</button>':'')+(canToStock(t)?' <button data-rtostock="'+t.id+'" title="客戶取消或不要了，貨轉成成品庫存">轉成庫存</button>':'')+'</td></tr>').join('')+'</tbody></table></div>';
+   '<tr><td class="mono">'+fmtTime(t.completedAt)+'</td><td class="lotcell">'+(t.contents?t.contents.map(c=>'<div><span class="stamp sm">'+esc(c.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">'+esc(shortName(c.name))+'　'+esc(c.date.slice(5).replace('-','/'))+'</span></div>').join(''):(t.shipLots&&t.shipLots.length?t.shipLots.map(x=>'<div><span class="stamp sm">'+esc(x.lot)+'</span> <span class="hint" style="font-family:var(--f-body);font-weight:400">×'+num(x.qty)+'　'+(x.expiry?'效期 '+esc(x.expiry.replace(/-/g,'/')):'效期未填')+'</span></div>').join(''):'<span class="stamp">'+esc(t.lot)+'</span>'))+((t.editLog&&t.editLog.length)||(t.lotHistory&&t.lotHistory.length)?'<div class="hint">曾修改 '+Math.max((t.editLog||[]).length,(t.lotHistory||[]).length)+' 次</div>':'')+'</td><td>'+esc(t.productName)+(t.fromStock?'<div><span class="pill p-stock">'+(t.operator==='庫存自動出貨'?'庫存自動出貨':'庫存出貨')+'</span></div>':'')+'</td><td class="mono">'+qtyU(t)+(t.orderedQty&&t.orderedQty!==t.qty?'<div class="hint">訂單 '+num(t.orderedQty)+'</div>':'')+((S.extras||{})[t.id]?'<div class="hint" style="color:var(--green,#2f7a4f)">＋多做 '+S.extras[t.id].map(([n,u])=>num(n)+(u?' '+u:'')).join('、')+' 已入庫</div>':'')+'</td><td>'+esc(t.customer)+'</td><td class="mono">'+esc(t.shipDate)+'</td><td>'+(t.shipMethod?methodPill(t):'<span class="hint">—</span>')+'</td><td>'+esc(t.operator)+'</td>'+
+   '<td>'+(t.contents?'<span class="pill p-box">禮盒</span> ':'')+'<button data-redit="'+t.id+'" title="資料打錯了，回頭修改">修改</button>'+(t.deliveryStatus==='delivered'||t.deliveryStatus==='failed'?'':' <button data-rmeth="'+t.id+'">改出貨方式</button>')+(canExtra(t)?' <button data-rextra="'+t.id+'" title="完成時忘了填多做的數量，在這裡補進成品庫存">＋補登多做</button>':'')+(canToStock(t)?' <button data-rtostock="'+t.id+'" title="客戶取消或不要了，貨轉成成品庫存">轉成庫存</button>':'')+'</td></tr>').join('')+'</tbody></table></div>';
   v.innerHTML=h;
 }
 $('#v-records').addEventListener('click',async e=>{if(!e.target.closest('#rexp'))return;
@@ -1811,7 +1811,7 @@ function printNotes(date,meth){
   w.document.close();w.focus();setTimeout(()=>{try{w.print()}catch(_){}},500)}
 $('#v-records').addEventListener('change',e=>{if(e.target.id==='dn-date')S.dnDate=e.target.value;if(e.target.id==='dn-meth')S.dnMeth=e.target.value});
 $('#v-records').addEventListener('click',e=>{if(e.target.closest('#dn-print')){printNotes(($('#dn-date')||{}).value||today(),($('#dn-meth')||{}).value||'');return}});
-$('#v-records').addEventListener('click',e=>{const xb=e.target.closest('button[data-rextra]');if(xb){const t=S.done.find(x=>x.id===+xb.dataset.rextra);if(t)openExtra(t);return}const sb=e.target.closest('button[data-rtostock]');if(sb){const t=S.done.find(x=>x.id===+sb.dataset.rtostock);if(t)openToStock(t);return}const mb=e.target.closest('button[data-rmeth]');if(mb){const t=S.done.find(x=>x.id===+mb.dataset.rmeth);if(t){const c=S.customers.find(x=>x.name===t.customer);MM={t,m:t.shipMethod||'公司配送',addr:(c&&c.address)||'',sib:true,err:'',busy:false};drawMeth()}return}const b=e.target.closest('button[data-rlot]');if(!b)return;const t=S.done.find(x=>x.id===+b.dataset.rlot);if(t)openLotEdit(t)});
+$('#v-records').addEventListener('click',e=>{const eb=e.target.closest('button[data-redit]');if(eb){const t=S.done.find(x=>x.id===+eb.dataset.redit);if(t)openEditDone(t);return}const xb=e.target.closest('button[data-rextra]');if(xb){const t=S.done.find(x=>x.id===+xb.dataset.rextra);if(t)openExtra(t);return}const sb=e.target.closest('button[data-rtostock]');if(sb){const t=S.done.find(x=>x.id===+sb.dataset.rtostock);if(t)openToStock(t);return}const mb=e.target.closest('button[data-rmeth]');if(mb){const t=S.done.find(x=>x.id===+mb.dataset.rmeth);if(t){const c=S.customers.find(x=>x.name===t.customer);MM={t,m:t.shipMethod||'公司配送',addr:(c&&c.address)||'',sib:true,err:'',busy:false};drawMeth()}return}const b=e.target.closest('button[data-rlot]');if(!b)return;const t=S.done.find(x=>x.id===+b.dataset.rlot);if(t)openLotEdit(t)});
 function openLotEdit(t){
   $('#modal').innerHTML='<div class="scrim" id="lscrim"><form class="sheet" id="lform" role="dialog" aria-modal="true" aria-label="修改批號"><div class="pname">修改批號</div><div class="hint">'+esc(t.productName)+' × '+qtyU(t)+'　'+esc(t.customer)+'</div>'+
   '<label class="f" for="lnew">新批號<input id="lnew" class="mono" autocomplete="off" style="font-size:24px;text-transform:uppercase" value="'+esc(t.lot)+'"></label>'+
@@ -1824,6 +1824,103 @@ function openLotEdit(t){
     if(nv===t.lot)return close();
     try{await api('POST','/api/tasks/'+t.id+'/lot',{lot:nv});close();toast('批號已改為 '+nv);refresh(true)}catch(err){$('#lerr').textContent=err.message}};
 }
+
+/* 生產紀錄回頭修改：一個視窗改所有打錯的地方，送出前列出改了什麼，修改紀錄留在這筆底下 */
+let ED=null;
+const tpDT=iso=>iso?new Date(iso).toLocaleString('sv-SE',{timeZone:'Asia/Taipei',hour12:false}).slice(0,16).replace(' ','T'):'';
+function openEditDone(t){
+  const op=store.get('tsb_op'),people=cfg().people||[];
+  const ex=((S.extras||{})[t.id]||[]).map(([n,u])=>({n:String(n),u:u||'',o:n}));
+  ED={t,editor:people.includes(op)?op:'',customer:t.customer,productId:String(t.productId||''),qty:String(t.qty),unit:t.unit||'',
+    lots:String(t.lot||'').split('、'),extras:ex,shipDate:t.shipDate||'',operator:t.operator||'',completedAt:tpDT(t.completedAt),note:t.note||'',err:'',busy:false,confirm:false};
+  drawED();
+}
+function edChanges(){
+  const t=ED.t,c=[];
+  if(ED.customer.trim()!==t.customer)c.push(['客戶',t.customer,ED.customer.trim()]);
+  if(ED.productId!==String(t.productId||'')){const p=S.products.find(x=>String(x.id)===ED.productId);c.push(['品項',t.productName,p?p.name:'?'])}
+  if(+ED.qty!==t.qty)c.push(['數量',t.qty,ED.qty]);
+  if(ED.unit!==(t.unit||''))c.push(['單位',t.unit||'（無）',ED.unit||'（無）']);
+  const nl=ED.lots.map(x=>x.trim().toUpperCase().replace(/\s/g,'')).join('、');if(nl!==String(t.lot||''))c.push(['批號',t.lot,nl]);
+  ED.extras.forEach(e=>{if(+e.n!==e.o)c.push(['多做轉庫存',e.o+' '+e.u,e.n+' '+e.u])});
+  if(ED.shipDate!==(t.shipDate||''))c.push(['出貨日',t.shipDate,ED.shipDate]);
+  if(ED.operator!==(t.operator||''))c.push(['操作人',t.operator,ED.operator]);
+  if(ED.completedAt!==tpDT(t.completedAt))c.push(['完成時間',tpDT(t.completedAt).replace('T',' '),ED.completedAt.replace('T',' ')]);
+  if(ED.note.trim()!==(t.note||''))c.push(['備註',t.note||'（空白）',ED.note.trim()||'（空白）']);
+  return c;
+}
+function drawED(){
+  if(!ED)return;const t=ED.t,people=cfg().people||[],fs=!!t.fromStock,box=!!t.contents;
+  const ops=[...new Set(people.concat(t.operator?[t.operator]:[]))];
+  const prods=S.products.filter(p=>p.active!==false||String(p.id)===ED.productId).slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'));
+  const names=[...new Set((S.customers||[]).map(c=>c.name).concat([t.customer]))].sort((a,b)=>a.localeCompare(b,'zh-Hant'));
+  const lockP=fs||box||ED.extras.some(e=>e.o>0),why=fs?'庫存出貨的單，品項、數量、批號由庫存決定':box?'禮盒的品項與內容物批號不在這裡改':'';
+  const log=(t.editLog||[]).slice().reverse(),lh=(!log.length&&t.lotHistory)?t.lotHistory:[];
+  const ch=ED.confirm?edChanges():[];
+  let h='<div class="scrim" id="edscrim"><div class="sheet" role="dialog" aria-modal="true" aria-label="修改生產紀錄" style="max-width:640px">'+
+   '<div class="sheet-h"><div class="cust"><span class="cust-tag">修改紀錄</span>'+esc(t.customer)+'</div><div class="pname">'+esc(shortName(t.productName))+' <span class="mono">× '+qtyU(t)+'</span></div><div class="hint">完成 '+esc(fmtTime(t.completedAt))+'・'+esc(t.operator||'')+(fs&&t.operator!=='庫存自動出貨'?'・庫存出貨':'')+'</div></div>';
+  if(ED.confirm){
+    h+='<div class="sec"><div class="lbl">確認要這樣改？</div>'+(ch.length?'<table><tbody>'+ch.map(([k,a,b])=>'<tr><td>'+esc(k)+'</td><td class="mono" style="text-decoration:line-through;opacity:.6">'+esc(String(a))+'</td><td>→</td><td class="mono"><b>'+esc(String(b))+'</b></td></tr>').join('')+'</tbody></table>':'<p class="hint">沒有改動</p>')+
+      '<p class="hint">修改人：'+esc(ED.editor)+'。會留下紀錄（誰、何時、改前改後）。'+(ch.some(x=>x[0]==='批號')?'批號改了，這張單多做進庫存的那一批、以及用那批庫存出貨的單，會一起改成新批號。':'')+(ch.some(x=>x[0]==='多做轉庫存')?'多做的數量改了，成品庫存會跟著加減。':'')+'</p></div>'+
+      '<div class="err">'+esc(ED.err)+'</div><div class="row"><button type="button" id="edback" style="flex:1">回去再改</button><button type="button" id="edgo" class="primary" style="flex:2;min-height:60px;font-size:18px"'+(ED.busy||!ch.length?' disabled':'')+'>'+(ED.busy?'儲存中…':'確認修改')+'</button></div></div></div>';
+    $('#modal').innerHTML=h;return;
+  }
+  h+='<div class="sec"><div class="lbl"><i class="sn">1</i>誰在修改</div><div class="chips">'+people.map(n=>'<button type="button" class="chip" data-edop="'+esc(n)+'" aria-pressed="'+(ED.editor===n)+'">'+esc(n)+'</button>').join('')+'</div></div>'+
+   '<div class="sec"><div class="lbl"><i class="sn">2</i>要改的地方（直接改掉打錯的欄位）</div><div class="grid">'+
+   '<label class="f" for="ed-cust" style="grid-column:1/-1">客戶<input id="ed-cust" list="edcustlist" autocomplete="off" value="'+esc(ED.customer)+'"></label><datalist id="edcustlist">'+names.map(n=>'<option value="'+esc(n)+'">').join('')+'</datalist>'+
+   '<label class="f" for="ed-prod" style="grid-column:1/-1">品項<select id="ed-prod"'+(lockP?' disabled':'')+'>'+prods.map(p=>'<option value="'+p.id+'"'+(String(p.id)===ED.productId?' selected':'')+'>'+esc((p.code?p.code+' ':'')+p.name)+'</option>').join('')+'</select></label>'+
+   '<label class="f" for="ed-qty">數量<input id="ed-qty" class="mono" type="number" inputmode="numeric" min="1" value="'+esc(ED.qty)+'"'+(fs?' disabled':'')+'></label>'+
+   '<label class="f" for="ed-unit">單位<select id="ed-unit"'+(fs?' disabled':'')+'>'+['','桶','箱','瓶'].map(u=>'<option value="'+u+'"'+(u===ED.unit?' selected':'')+'>'+(u||'（無）')+'</option>').join('')+'</select></label>'+
+   ED.lots.map((l,i)=>'<label class="f" for="ed-lot'+i+'">批號'+(ED.lots.length>1?' '+(i+1):'')+'<input id="ed-lot'+i+'" data-edlot="'+i+'" class="mono" autocomplete="off" style="text-transform:uppercase" value="'+esc(l)+'"'+(fs||box?' disabled':'')+'></label>').join('')+
+   ED.extras.map((e,i)=>'<label class="f" for="ed-ex'+i+'">多做轉庫存（'+esc(e.u||'件')+'）<input id="ed-ex'+i+'" data-edex="'+i+'" class="mono" type="number" inputmode="numeric" min="0" value="'+esc(e.n)+'"></label>').join('')+
+   '<label class="f" for="ed-ship">出貨日<input id="ed-ship" type="date" value="'+esc(ED.shipDate)+'"></label>'+
+   '<label class="f" for="ed-op">操作人<select id="ed-op">'+ops.map(n=>'<option'+(n===ED.operator?' selected':'')+'>'+esc(n)+'</option>').join('')+'</select></label>'+
+   '<label class="f" for="ed-at">完成時間<input id="ed-at" type="datetime-local" value="'+esc(ED.completedAt)+'"></label>'+
+   '<label class="f" for="ed-note" style="grid-column:1/-1">備註<input id="ed-note" value="'+esc(ED.note)+'"></label>'+
+   '</div>'+(why?'<p class="hint">'+esc(why)+'。'+(fs&&!t.deliveryStatus&&!t.tripDriver?'要改品項或數量：先<button type="button" id="edunship" class="btnlink">退回庫存</button>，這張單會回到看板「待生產」，再用訂單的「編輯」改好，系統會重新決定用庫存或現做。':'')+'</p>':'')+(!fs&&!box&&ED.extras.some(e=>e.o>0)?'<p class="hint">有多做轉庫存時不能改品項；真的要改，先把多做數量改成 0。</p>':'')+'</div>';
+  if(log.length||lh.length)h+='<div class="sec"><div class="lbl">修改紀錄</div><div class="hint">'+(log.length?log.map(x=>fmtTime(x.at)+'　'+esc(x.by||'')+'：'+Object.keys(x.ch).map(k=>{const L={customer:'客戶',product:'品項',qty:'數量',unit:'單位',lot:'批號',shipDate:'出貨日',operator:'操作人',completedAt:'完成時間',note:'備註',extra:'多做轉庫存'}[k]||k;let[a,b]=x.ch[k];if(k==='completedAt'){a=fmtTime(a);b=fmtTime(b)}return L+' '+esc(String(a==null?'':a))+' → '+esc(String(b==null?'':b))}).join('；')).join('<br>'):lh.map(x=>fmtTime(x.at)+'：批號 '+esc(x.from)+' → '+esc(x.to)).join('<br>'))+'</div></div>';
+  h+='<div class="err">'+esc(ED.err)+'</div><div class="row"><button type="button" id="edcancel" style="flex:1">取消</button><button type="button" id="ednext" class="primary" style="flex:2;min-height:60px;font-size:18px">下一步：確認</button></div></div></div>';
+  $('#modal').innerHTML=h;
+}
+$('#modal').addEventListener('input',e=>{if(!ED)return;const el=e.target,v=el.value;
+  if(el.id==='ed-cust')ED.customer=v;else if(el.id==='ed-qty')ED.qty=v;else if(el.id==='ed-ship')ED.shipDate=v;else if(el.id==='ed-at')ED.completedAt=v;else if(el.id==='ed-note')ED.note=v;
+  else if(el.dataset.edlot!==undefined)ED.lots[+el.dataset.edlot]=v;else if(el.dataset.edex!==undefined)ED.extras[+el.dataset.edex].n=v});
+$('#modal').addEventListener('change',e=>{if(!ED)return;const el=e.target;if(el.id==='ed-prod')ED.productId=el.value;else if(el.id==='ed-unit')ED.unit=el.value;else if(el.id==='ed-op')ED.operator=el.value;else if(el.id==='ed-ship')ED.shipDate=el.value;else if(el.id==='ed-at')ED.completedAt=el.value});
+$('#modal').addEventListener('click',async e=>{
+  if(!ED)return;
+  if(e.target.id==='edscrim'||e.target.id==='edcancel'){ED=null;$('#modal').innerHTML='';return}
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.edop!==undefined){ED.editor=b.dataset.edop;ED.err='';store.set('tsb_op',ED.editor);return drawED()}
+  if(b.id==='edback'){ED.confirm=false;ED.err='';return drawED()}
+  if(b.id==='edunship'){if(!ED.editor){ED.err='請先點選是誰在修改';return drawED()}if(b.dataset.armed!=='1'){b.dataset.armed='1';b.textContent='再按一次確認退回';return}
+    try{await api('POST','/api/v2/unship/'+ED.t.id,{operator:ED.editor});ED=null;$('#modal').innerHTML='';toast('已退回庫存，訂單回到待生產，可以用「編輯」修改');await refresh(true);render(true)}catch(err){ED.err=err.message;drawED()}return}
+  if(b.id==='ednext'){const fail=m=>{ED.err=m;drawED()};
+    if(!ED.editor)return fail('請先點選是誰在修改');
+    if(!ED.customer.trim())return fail('客戶不能空白');
+    if(!(parseInt(ED.qty,10)>=1))return fail('數量要是 1 以上');
+    if(ED.lots.some(l=>!l.trim()))return fail('批號不能空白');
+    if(ED.extras.some(x=>!(parseInt(x.n,10)>=0)))return fail('多做的數量要是 0 以上');
+    if(!ED.shipDate)return fail('請填出貨日');
+    if(!ED.completedAt)return fail('請填完成時間');
+    if(!edChanges().length)return fail('沒有改到任何欄位');
+    ED.confirm=true;ED.err='';return drawED()}
+  if(b.id!=='edgo'||ED.busy)return;
+  const t=ED.t,body={editor:ED.editor};
+  if(ED.customer.trim()!==t.customer)body.customer=ED.customer.trim();
+  if(ED.productId!==String(t.productId||''))body.productId=+ED.productId;
+  if(+ED.qty!==t.qty)body.qty=+ED.qty;
+  if(ED.unit!==(t.unit||''))body.unit=ED.unit;
+  const nl=ED.lots.map(x=>x.trim().toUpperCase().replace(/\s/g,''));if(nl.join('、')!==String(t.lot||''))body.lots=nl;
+  if(ED.extras.some(x=>+x.n!==x.o))body.extras=ED.extras.map(x=>({unit:x.u,n:+x.n}));
+  if(ED.shipDate!==(t.shipDate||''))body.shipDate=ED.shipDate;
+  if(ED.operator!==(t.operator||''))body.operator=ED.operator;
+  if(ED.completedAt!==tpDT(t.completedAt))body.completedAt=ED.completedAt;
+  if(ED.note.trim()!==(t.note||''))body.note=ED.note.trim();
+  ED.busy=true;ED.err='';drawED();
+  try{const r=await api('POST','/api/tasks/'+t.id+'/edit-done',body);ED=null;$('#modal').innerHTML='';
+    toast('已修改：'+(r.changed||[]).join('、')+(r.note?'（'+r.note+'）':'')+(typeof autoTxt==='function'?autoTxt(r.auto):''));await refresh(true);render(true)}
+  catch(err){if(ED){ED.busy=false;ED.err=err.message;drawED()}}
+});
 
 /* ---------- settings ---------- */
 function renderSettings(){
